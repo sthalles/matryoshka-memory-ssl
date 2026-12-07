@@ -4,14 +4,14 @@ import torch.nn as nn
 
 from criterion import Criterion
 from head import MatryoshkaProjectionHead
-from main_massl import resolve_scale_configs
+from main_matryoshka import resolve_scale_configs
 from memory_bank import MemoryBank
 from random_partition import RandomPartition
 import models
 import utils
 
 
-class TestMatryoshkaMaSSL(unittest.TestCase):
+class TestMatryoshka(unittest.TestCase):
     def test_resolve_scale_configs_valid_and_broadcast(self):
         scales, mems, parts = resolve_scale_configs(
             [64, 128, 256, 384],

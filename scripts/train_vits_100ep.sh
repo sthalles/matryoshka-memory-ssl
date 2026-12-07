@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Interactive 4x A100 launch script for Matryoshka-MaSSL (ViT-S/16, 100 epochs, 2 views)
+# Interactive 4x A100 launch script for Matryoshka Memory SSL (ViT-S/16, 100 epochs, 2 views)
 # Usage:
-#   ./scripts/train_vits_100ep.sh /path/to/imagenet/train [extra main_massl.py flags...]
+#   ./scripts/train_vits_100ep.sh /path/to/imagenet/train [extra main_matryoshka.py flags...]
 #
 # Example (enable multi-crop later):
 #   ./scripts/train_vits_100ep.sh /path/to/imagenet/train \
@@ -14,7 +14,7 @@ shift
 
 NPROC="${NPROC:-4}"
 
-torchrun --nproc_per_node="${NPROC}" main_massl.py \
+torchrun --nproc_per_node="${NPROC}" main_matryoshka.py \
   --arch vit_small \
   --patch_size 16 \
   --scales 64 128 256 384 \

@@ -33,7 +33,7 @@ torchvision_archs = sorted(
 
 
 def get_args_parser():
-    parser = argparse.ArgumentParser("MaSSL", add_help=False)
+    parser = argparse.ArgumentParser("Matryoshka-Memory-SSL", add_help=False)
 
     # Model parameters
     parser.add_argument(
@@ -93,7 +93,7 @@ def get_args_parser():
         "--norm_last_layer",
         default=True,
         type=utils.bool_flag,
-        help="""Whether or not to weight normalize the last layer of the MaSSL head.
+        help="""Whether or not to weight normalize the last layer of the projection head.
         Not normalizing leads to better performance but can make the training unstable.
         In our experiments, we typically set this paramater to False with vit_small and True with vit_base.""",
     )
@@ -363,7 +363,7 @@ def resolve_scale_configs(scales, memory_sizes, partition_sizes, embed_dim, glob
     return scales, memory_sizes, partition_sizes
 
 
-def train_massl(args):
+def train_matryoshka(args):
 
     # init distributed pipeline
     utils.init_distributed_mode(args)
@@ -379,7 +379,7 @@ def train_massl(args):
     cudnn.benchmark = True
 
     # ============ preparing data ... ============
-    transform = DataAugmentationMaSSL(
+    transform = DataAugmentationMatryoshka(
         args.global_crops_scale,
         args.local_crops_scale,
         args.local_crops_number,
@@ -581,8 +581,8 @@ def train_massl(args):
     if utils.is_main_process():
         summary_writer = SummaryWriter(log_dir=args.output_dir or None)
         shutil.copyfile(
-            "main_massl.py",
-            os.path.join(summary_writer.log_dir, "main_massl.py"),
+            "main_matryoshka.py",
+            os.path.join(summary_writer.log_dir, "main_matryoshka.py"),
         )
         shutil.copyfile(
             "utils.py",
@@ -630,11 +630,11 @@ def train_massl(args):
     ).cuda()
 
     start_time = time.time()
-    print("Starting Matryoshka MaSSL training !", flush=True)
+    print("Starting Matryoshka Memory SSL training !", flush=True)
     for epoch in range(start_epoch, args.epochs):
         data_loader.sampler.set_epoch(epoch)
 
-        # ============ training one epoch of MaSSL ... ============
+        # ============ training one epoch ... ============
         train_one_epoch(
             student,
             teacher,
@@ -922,7 +922,7 @@ class ProgressMeter(object):
         return "[" + fmt + "/" + fmt.format(num_batches) + "]"
 
 
-class DataAugmentationMaSSL(object):
+class DataAugmentationMatryoshka(object):
     def __init__(self, global_crops_scale, local_crops_scale, local_crops_number):
         flip_and_color_jitter = transforms.Compose(
             [
@@ -995,6 +995,6 @@ class DataAugmentationMaSSL(object):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser("MaSSL", parents=[get_args_parser()])
+    parser = argparse.ArgumentParser("Matryoshka-Memory-SSL", parents=[get_args_parser()])
     args = parser.parse_args()
-    train_massl(args)
+    train_matryoshka(args)
