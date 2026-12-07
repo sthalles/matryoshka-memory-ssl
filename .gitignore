@@ -1,0 +1,20 @@
+# Reference papers & large artifacts
+articles/
+
+# Training outputs & checkpoints
+runs/
+outputs/
+*.pth
+*.pt
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# macOS
+.DS_Store
