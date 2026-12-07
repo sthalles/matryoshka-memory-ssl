@@ -495,7 +495,7 @@ def init_distributed_mode(args):
     torch.cuda.set_device(args.local_rank)
     print('| distributed init (rank {}): {}'.format(
         args.rank, args.dist_url), flush=True)
-    dist.barrier()
+    dist.barrier(device_ids=[args.local_rank])
     setup_for_distributed(args.rank == 0)
 
 

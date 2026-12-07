@@ -13,6 +13,8 @@ DATA_PATH="${1:?Usage: $0 <path/to/imagenet/train> [extra args...]}"
 shift
 
 NPROC="${NPROC:-4}"
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
+export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
 
 torchrun --nproc_per_node="${NPROC}" main_matryoshka.py \
   --arch vit_small \
