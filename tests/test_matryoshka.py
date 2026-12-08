@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 
 from criterion import Criterion
+from eval_knn import evaluate_scales_knn
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs
 from memory_bank import MemoryBank
@@ -177,6 +178,37 @@ class TestMatryoshka(unittest.TestCase):
                 for ps, pt in zip(s_params, t_params):
                     self.assertEqual(ps.shape, pt.shape)
                     pt.data.mul_(0.992).add_(0.008 * ps.detach().data)
+
+    def test_evaluate_scales_knn(self):
+        torch.manual_seed(0)
+        num_classes = 5
+        # Construct 20 train and 10 val samples with clear class clusters in the first 64 dims
+        centers = torch.randn(num_classes, 384)
+        train_labels = torch.arange(num_classes).repeat_interleave(4)
+        test_labels = torch.arange(num_classes).repeat_interleave(2)
+        train_feats = centers[train_labels] + 0.05 * torch.randn(len(train_labels), 384)
+        test_feats = centers[test_labels] + 0.05 * torch.randn(len(test_labels), 384)
+
+        results = evaluate_scales_knn(
+            train_feats,
+            train_labels,
+            test_feats,
+            test_labels,
+            scales=[64, 128, 256, 384],
+            nb_knn=[1, 3],
+            temperature=0.07,
+            num_classes=num_classes,
+        )
+        self.assertEqual(sorted(results.keys()), [64, 128, 256, 384])
+        for scale in [64, 128, 256, 384]:
+            top1, top5 = results[scale][3]
+            self.assertEqual(top1, 100.0)
+            self.assertEqual(top5, 100.0)
+
+        with self.assertRaises(ValueError):
+            evaluate_scales_knn(
+                train_feats, train_labels, test_feats, test_labels, scales=[512], nb_knn=[1], temperature=0.07, num_classes=num_classes
+            )
 
 
 if __name__ == "__main__":

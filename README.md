@@ -30,6 +30,14 @@ To enable multi-crop later:
   --local_crops_scale 0.05 0.32
 ```
 
+### Matryoshka k-NN Evaluation
+
+Extracts raw Representations once and evaluates weighted k-NN across every Scale prefix (`64, 128, 256, 384`):
+
+```bash
+./scripts/eval_knn.sh /path/to/imagenet runs/vits16_100ep_2view/checkpoint.pth
+```
+
 ## Documentation
 
 - Domain glossary: [CONTEXT.md](CONTEXT.md)
