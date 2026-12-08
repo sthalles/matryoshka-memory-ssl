@@ -20,6 +20,7 @@ from head import MatryoshkaProjectionHead
 from memory_bank import MemoryBank
 from random_partition import RandomPartition
 from criterion import Criterion
+from cross_memory import CrossMemoryCriterion
 import models
 
 
@@ -211,6 +212,26 @@ def get_args_parser():
         default=0.0,
         type=float,
         help="Weight for the entropy loss contribution",
+    )
+    parser.add_argument(
+        "--cross_memory_mode",
+        default="none",
+        type=str,
+        choices=["none", "consensus", "fine_to_coarse", "bidirectional"],
+        help="""Cross-Memory Loss mode over FIFO-recency Aligned Memory Blocks
+        (none | consensus | fine_to_coarse | bidirectional).""",
+    )
+    parser.add_argument(
+        "--cross_memory_weight",
+        default=0.5,
+        type=float,
+        help="Final weight for the Cross-Memory Loss contribution.",
+    )
+    parser.add_argument(
+        "--cross_memory_warmup_epochs",
+        default=10,
+        type=int,
+        help="Linear warmup epochs (0 -> cross_memory_weight) for Cross-Memory Loss.",
     )
 
     # Temperature teacher parameters
@@ -501,6 +522,12 @@ def train_matryoshka(args):
 
     # ============ preparing loss ... ============
     criterion = Criterion()
+    cross_memory_criterion = CrossMemoryCriterion(
+        ncrops=args.ncrops,
+        memory_sizes=args.memory_sizes,
+        partition_sizes=args.partition_sizes,
+        mode=args.cross_memory_mode,
+    )
     memory_banks = nn.ModuleList(
         [
             MemoryBank(args.ncrops, K=mem_size, out_dim=args.bottleneck_dim)
@@ -524,7 +551,7 @@ def train_matryoshka(args):
     optimizer.zero_grad()
 
     # for mixed precision training
-    fp16_scaler = torch.cuda.amp.GradScaler() if args.use_fp16 else None
+    fp16_scaler = torch.amp.GradScaler("cuda") if args.use_fp16 else None
 
     # ============ init schedulers ... ============
     lr_schedule = utils.cosine_scheduler(
@@ -557,6 +584,14 @@ def train_matryoshka(args):
         niter_per_ep=len(data_loader),
         warmup_epochs=10,
         start_warmup_value=0,
+    )
+    cross_weight_schedule = utils.cosine_scheduler(
+        base_value=args.cross_memory_weight if args.cross_memory_mode != "none" else 0.0,
+        final_value=args.cross_memory_weight if args.cross_memory_mode != "none" else 0.0,
+        epochs=args.epochs,
+        niter_per_ep=len(data_loader),
+        warmup_epochs=args.cross_memory_warmup_epochs if args.cross_memory_mode != "none" else 0,
+        start_warmup_value=0.0,
     )
     # momentum parameter is increased to 1. during training with a cosine schedule
     momentum_schedule = utils.cosine_scheduler(
@@ -595,6 +630,10 @@ def train_matryoshka(args):
         shutil.copyfile(
             "criterion.py",
             os.path.join(summary_writer.log_dir, "criterion.py"),
+        )
+        shutil.copyfile(
+            "cross_memory.py",
+            os.path.join(summary_writer.log_dir, "cross_memory.py"),
         )
         shutil.copyfile(
             "memory_bank.py",
@@ -640,6 +679,7 @@ def train_matryoshka(args):
             teacher,
             teacher_without_ddp,
             criterion,
+            cross_memory_criterion,
             data_loader,
             optimizer,
             lr_schedule,
@@ -647,6 +687,7 @@ def train_matryoshka(args):
             momentum_schedule,
             teacher_temp_schedule,
             ko_weight_schedule,
+            cross_weight_schedule,
             epoch,
             fp16_scaler,
             random_partitionings,
@@ -702,6 +743,7 @@ def train_one_epoch(
     teacher,
     teacher_without_ddp,
     criterion_loss,
+    cross_memory_criterion,
     data_loader,
     optimizer,
     lr_schedule,
@@ -709,6 +751,7 @@ def train_one_epoch(
     momentum_schedule,
     teacher_temp_schedule,
     ko_weight_schedule,
+    cross_weight_schedule,
     epoch,
     fp16_scaler,
     random_partitionings,
@@ -737,6 +780,7 @@ def train_one_epoch(
         lr = lr_schedule[it]
         m = momentum_schedule[it]
         teacher_temp = teacher_temp_schedule[it]
+        cross_weight = cross_weight_schedule[it]
 
         learning_rates.update(lr)
 
@@ -752,7 +796,7 @@ def train_one_epoch(
         is_log_step = summary_writer is not None and it % args.print_freq == 0
         scale_log_cache = []
 
-        with torch.cuda.amp.autocast(fp16_scaler is not None, dtype=torch.float16):
+        with torch.amp.autocast("cuda", enabled=fp16_scaler is not None, dtype=torch.float16):
             student_embeddings = student(images)
             teacher_embeddings = teacher(
                 images[:2]
@@ -760,6 +804,9 @@ def train_one_epoch(
 
             ce_per_scale = []
             ko_per_scale = []
+            student_logits_per_scale = []
+            teacher_logits_per_scale = []
+            ptrs_before = []
 
             for s_idx, scale in enumerate(args.scales):
                 s_emb = student_embeddings[s_idx]
@@ -775,13 +822,20 @@ def train_one_epoch(
                     ko_s = s_emb.new_tensor(0.0)
                 ko_per_scale.append(ko_s)
 
+                # Capture FIFO pointer before enqueue so Aligned Memory Blocks
+                # reference the exact same historical images across Scales.
+                ptrs_before.append(int(memory_banks[s_idx].queue_ptr.item()))
+
                 s_logits = memory_banks[s_idx](s_emb)
                 t_logits = memory_banks[s_idx](t_emb, update=True)
 
                 s_logits = s_logits / args.student_temp
                 t_logits = t_logits / teacher_temp
 
-                # independent stochastic Memory Blocks per Scale
+                student_logits_per_scale.append(s_logits)
+                teacher_logits_per_scale.append(t_logits)
+
+                # Within-Memory Loss: independent stochastic Memory Blocks per Scale
                 s_blocks, t_blocks = random_partitionings[s_idx](
                     s_logits, t_logits, args.partition_sizes[s_idx]
                 )
@@ -802,7 +856,12 @@ def train_one_epoch(
             ce = sum(ce_per_scale) / len(ce_per_scale)
             ko = sum(ko_per_scale) / len(ko_per_scale)
 
-        loss = ce + args.koleo_loss_weight * ko
+            # Cross-Memory Loss over FIFO-recency Aligned Memory Blocks
+            cross_loss, cross_per_scale = cross_memory_criterion(
+                student_logits_per_scale, teacher_logits_per_scale, ptrs_before
+            )
+
+        loss = ce + cross_weight * cross_loss + args.koleo_loss_weight * ko
 
         optimizer.zero_grad()
 
@@ -838,6 +897,7 @@ def train_one_epoch(
         if is_log_step:
             with torch.no_grad():
                 summary_writer.add_scalar("metric/ko/weight", ko_weight_schedule[it], it)
+                summary_writer.add_scalar("metric/cross_memory_weight", cross_weight, it)
                 summary_writer.add_scalar("metric/lr", lr, it)
                 summary_writer.add_scalar("metric/momentum", m, it)
                 summary_writer.add_scalar("metric/teacher_temp", teacher_temp, it)
@@ -845,8 +905,9 @@ def train_one_epoch(
                 summary_writer.add_scalar("loss/total", loss.item(), it)
                 summary_writer.add_scalar("loss/koleo", ko.item(), it)
                 summary_writer.add_scalar("loss/ce", ce.item(), it)
+                summary_writer.add_scalar("loss/cross_memory", cross_loss.item(), it)
 
-                for scale, s_blocks, t_blocks, ce_s in scale_log_cache:
+                for s_idx, (scale, s_blocks, t_blocks, ce_s) in enumerate(scale_log_cache):
                     acc1, acc5 = accuracy(
                         s_blocks[0][0],
                         torch.argmax(t_blocks[1][0], dim=1),
@@ -860,6 +921,11 @@ def train_one_epoch(
                     )
 
                     summary_writer.add_scalar(f"loss/ce/scale_{scale}", ce_s.item(), it)
+                    summary_writer.add_scalar(
+                        f"loss/cross_memory/scale_{scale}",
+                        cross_per_scale[s_idx].detach().item(),
+                        it,
+                    )
                     summary_writer.add_scalar(f"acc/top1/scale_{scale}", acc1, it)
                     summary_writer.add_scalar(f"acc/top5/scale_{scale}", acc5, it)
                     summary_writer.add_histogram(

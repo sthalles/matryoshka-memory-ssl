@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 
 from criterion import Criterion
+from cross_memory import CrossMemoryCriterion, recency_aligned_slot_ids
 from eval_knn import evaluate_scales_knn
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs
@@ -209,6 +210,79 @@ class TestMatryoshka(unittest.TestCase):
             evaluate_scales_knn(
                 train_feats, train_labels, test_feats, test_labels, scales=[512], nb_knn=[1], temperature=0.07, num_classes=num_classes
             )
+
+    def test_recency_aligned_slot_ids_across_wraparound(self):
+        # Two Memory Banks of different sizes updated in lockstep across multiple wrap-arounds
+        bank_small = MemoryBank(ncrops=2, K=16, out_dim=8)
+        bank_large = MemoryBank(ncrops=2, K=64, out_dim=8)
+        batch_size = 4
+        offsets = torch.arange(16)
+
+        for step in range(25):
+            # Unique deterministic vector per historical image
+            ids = torch.arange(step * batch_size, (step + 1) * batch_size, dtype=torch.float32)
+            keys = ids.unsqueeze(1).repeat(1, 8)
+            bank_small.update_queue(keys)
+            bank_large.update_queue(keys)
+
+            if step >= 3:  # bank_small is completely filled with shared images
+                ptr_s = int(bank_small.queue_ptr.item())
+                ptr_l = int(bank_large.queue_ptr.item())
+                slots_s = recency_aligned_slot_ids(ptr_s, 16, offsets)
+                slots_l = recency_aligned_slot_ids(ptr_l, 64, offsets)
+                self.assertTrue(
+                    torch.equal(bank_small.queue[:, slots_s], bank_large.queue[:, slots_l]),
+                    f"Misalignment at step={step} (ptr_s={ptr_s}, ptr_l={ptr_l})",
+                )
+
+    def test_cross_memory_all_modes_and_gradients(self):
+        torch.manual_seed(0)
+        memory_sizes = [16, 32, 64, 128]
+        partition_sizes = [4, 8, 16, 32]
+        ptrs_before = [4, 12, 20, 36]
+        batch_size = 4
+
+        for ncrops in (2, 4):
+            for mode in ("none", "consensus", "fine_to_coarse", "bidirectional"):
+                crit = CrossMemoryCriterion(
+                    ncrops=ncrops,
+                    memory_sizes=memory_sizes,
+                    partition_sizes=partition_sizes,
+                    mode=mode,
+                )
+                s_logits = [
+                    torch.randn(ncrops * batch_size, k, requires_grad=True)
+                    for k in memory_sizes
+                ]
+                t_logits = [
+                    torch.randn(2 * batch_size, k, requires_grad=True)
+                    for k in memory_sizes
+                ]
+
+                loss, per_scale = crit(s_logits, t_logits, ptrs_before)
+                self.assertEqual(len(per_scale), len(memory_sizes))
+                self.assertTrue(torch.isfinite(loss).item())
+
+                if mode == "none":
+                    self.assertEqual(loss.item(), 0.0)
+                    continue
+
+                loss.backward()
+                # Teacher logits must never receive gradients
+                for t in t_logits:
+                    self.assertIsNone(t.grad)
+
+                if mode in ("consensus", "bidirectional"):
+                    for s in s_logits:
+                        self.assertIsNotNone(s.grad)
+                        self.assertGreater(s.grad.abs().sum().item(), 0.0)
+                elif mode == "fine_to_coarse":
+                    for idx, s in enumerate(s_logits):
+                        if idx < len(s_logits) - 1:
+                            self.assertIsNotNone(s.grad)
+                            self.assertGreater(s.grad.abs().sum().item(), 0.0)
+                        else:
+                            self.assertIsNone(s.grad)
 
 
 if __name__ == "__main__":

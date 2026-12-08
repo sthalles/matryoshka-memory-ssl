@@ -23,3 +23,15 @@ _Avoid_: Memory component, buffer, queue
 **Memory Block**:
 A randomly partitioned subset of slots drawn from a Memory Bank to form one softmax distribution during a training step.
 _Avoid_: Partition, subgroup, cluster group
+
+**Aligned Memory Block**:
+A Memory Block whose slots reference the exact same historical images across two or more Memory Banks by FIFO recency.
+_Avoid_: Shared partition, matched block
+
+**Within-Memory Loss**:
+Cross-view cross-entropy computed inside a single Scale's Memory Bank.
+_Avoid_: Local loss, intra-scale loss
+
+**Cross-Memory Loss**:
+Cross-view cross-entropy aligning student and teacher distributions across different Scales over Aligned Memory Blocks.
+_Avoid_: Inter-scale loss, distillation loss

@@ -16,10 +16,19 @@ Self-supervised visual representation learning combining Matryoshka prefix slici
 
 ## Running on Fox (4× A100)
 
+### Milestone 1 (Within-Memory Only)
+
 ```bash
-chmod +x scripts/train_vits_100ep.sh
 ./scripts/train_vits_100ep.sh /path/to/imagenet/train
 ```
+
+### Milestone 2 (Within-Memory + Cross-Memory Consensus Loss)
+
+```bash
+./scripts/train_vits_100ep_m2.sh /path/to/imagenet/train
+```
+
+Other Cross-Memory modes (`fine_to_coarse`, `bidirectional`) can be selected via `--cross_memory_mode`.
 
 To enable multi-crop later:
 
