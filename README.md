@@ -30,13 +30,10 @@ Self-supervised visual representation learning combining Matryoshka prefix slici
 
 Other Cross-Memory modes (`fine_to_coarse`, `bidirectional`) can be selected via `--cross_memory_mode`.
 
-To enable multi-crop later:
+### Multi-Crop (100-Epoch MaSSL Benchmark Setup: 2 Global + 10 Local Crops)
 
 ```bash
-./scripts/train_vits_100ep.sh /path/to/imagenet/train \
-  --local_crops_number 10 \
-  --global_crops_scale 0.32 1.0 \
-  --local_crops_scale 0.05 0.32
+./scripts/train_vits_100ep_multicrop.sh /path/to/imagenet/train
 ```
 
 ### Matryoshka k-NN Evaluation
