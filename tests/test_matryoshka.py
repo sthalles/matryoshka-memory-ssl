@@ -6,7 +6,7 @@ from criterion import Criterion
 from cross_memory import CrossMemoryCriterion, recency_aligned_slot_ids
 from eval_knn import evaluate_scales_knn
 from head import MatryoshkaProjectionHead
-from main_matryoshka import resolve_scale_configs
+from main_matryoshka import resolve_scale_configs, validate_train_dataset
 from memory_bank import MemoryBank
 from random_partition import RandomPartition
 import models
@@ -45,6 +45,19 @@ class TestMatryoshka(unittest.TestCase):
             resolve_scale_configs([64, 128], [4096, 8192], [1000, 2048], 384, 1024)
         with self.assertRaises(ValueError):
             resolve_scale_configs([64, 128, 256], [4096, 8192], [1024], 384, 1024)
+
+    def test_validate_train_dataset_blocks_split_leakage(self):
+        class DummyDataset:
+            def __init__(self, classes):
+                self.classes = classes
+
+        # Normal ImageNet class folders pass
+        validate_train_dataset(DummyDataset(["n01440764", "n01443537"]), "/data/IN2012/train")
+        # Accidentally passing dataset root with train/ and val/ raises immediately
+        with self.assertRaises(ValueError):
+            validate_train_dataset(DummyDataset(["train", "val"]), "/data/IN2012")
+        with self.assertRaises(ValueError):
+            validate_train_dataset(DummyDataset(["train", "test"]), "/data/IN2012")
 
     def test_prefix_slicing_isolation(self):
         scales = [64, 128, 256, 384]

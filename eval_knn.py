@@ -39,6 +39,8 @@ def extract_feature_pipeline(args):
     ])
     dataset_train = ReturnIndexDataset(os.path.join(args.data_path, "train"), transform=transform)
     dataset_val = ReturnIndexDataset(os.path.join(args.data_path, "val"), transform=transform)
+    if dataset_train.class_to_idx != dataset_val.class_to_idx:
+        raise ValueError("Train and val class_to_idx mappings do not match.")
     sampler_train = torch.utils.data.DistributedSampler(dataset_train, shuffle=False)
     sampler_val = torch.utils.data.DistributedSampler(dataset_val, shuffle=False)
     data_loader_train = torch.utils.data.DataLoader(

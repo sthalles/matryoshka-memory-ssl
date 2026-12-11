@@ -384,6 +384,18 @@ def resolve_scale_configs(scales, memory_sizes, partition_sizes, embed_dim, glob
     return scales, memory_sizes, partition_sizes
 
 
+def validate_train_dataset(dataset, data_path):
+    """Fail fast if --data_path points at a dataset root containing val/test split folders."""
+    split_names = {"val", "validation", "test"}
+    found = sorted(split_names & {c.lower() for c in dataset.classes})
+    if found:
+        raise ValueError(
+            f"--data_path ({data_path}) contains split directories {found} as classes "
+            f"({dataset.classes[:10]}). Pass the explicit train/ directory to prevent "
+            "val/test data leakage."
+        )
+
+
 def train_matryoshka(args):
 
     # init distributed pipeline
@@ -406,6 +418,7 @@ def train_matryoshka(args):
         args.local_crops_number,
     )
     dataset = datasets.ImageFolder(args.data_path, transform=transform)
+    validate_train_dataset(dataset, args.data_path)
     sampler = torch.utils.data.DistributedSampler(dataset)
     data_loader = torch.utils.data.DataLoader(
         dataset,
