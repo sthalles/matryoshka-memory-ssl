@@ -7,6 +7,19 @@ def recency_aligned_slot_ids(ptr_before, memory_size, recency_offsets):
     return (ptr_before - 1 - recency_offsets) % memory_size
 
 
+def map_slots_between_banks(slot_ids_src, ptr_src, k_src, ptr_dst, k_dst):
+    """Map physical slot indices from src Memory Bank to dst Memory Bank (requires k_src <= k_dst).
+
+    Preserves exact 1-to-1 historical image identity across circular FIFO wrap-arounds.
+    """
+    if k_src > k_dst:
+        raise ValueError(
+            f"Cannot map all slots from larger bank (k_src={k_src}) into smaller bank (k_dst={k_dst})."
+        )
+    recency = (ptr_src - 1 - slot_ids_src) % k_src
+    return (ptr_dst - 1 - recency) % k_dst
+
+
 def gather_aligned_blocks(logits, ncrops, slot_ids, block_size):
     """Gather slot-aligned logits and reshape each view into [N_BLOCKS, BS, BLOCK_SIZE]."""
     views = logits.chunk(ncrops)
@@ -29,16 +42,22 @@ class CrossMemoryCriterion(nn.Module):
       teacher@(finest Scale) -> student@(Scale a).
     - "bidirectional": for every ordered pair a != b, align on K_min(a, b) and match
       teacher@(Scale b) -> student@(Scale a).
+    - "routed": Coarse-to-Fine Memory Routing. For each finer Scale s > 0, the
+      coarser Scale s-1's teacher retrieves each image's top-R coarse neighbors,
+      maps those exact historical images into Scale s's Memory Bank via circular
+      FIFO alignment, and computes cross-view cross-entropy over those Routed
+      Memory Blocks.
     """
 
-    def __init__(self, ncrops, memory_sizes, partition_sizes, mode="consensus"):
+    def __init__(self, ncrops, memory_sizes, partition_sizes, mode="consensus", routed_topk=1024):
         super().__init__()
-        if mode not in ("none", "consensus", "fine_to_coarse", "bidirectional"):
+        if mode not in ("none", "consensus", "fine_to_coarse", "bidirectional", "routed"):
             raise ValueError(f"Unsupported cross_memory_mode: {mode}")
         self.ncrops = ncrops
         self.memory_sizes = list(memory_sizes)
         self.partition_sizes = list(partition_sizes)
         self.mode = mode
+        self.routed_topk = routed_topk
 
     @staticmethod
     def _cross_entropy_from_probs(student_logits, teacher_probs):
@@ -132,6 +151,47 @@ class CrossMemoryCriterion(nn.Module):
                 )
                 t_probs = [torch.softmax(tb, dim=-1) for tb in t_blocks]
                 loss_s = self._cross_view_loss_from_probs(s_blocks, t_probs)
+                per_scale_losses[s_idx] = loss_s
+                active_losses.append(loss_s)
+
+            total_loss = sum(active_losses) / len(active_losses)
+            return total_loss, per_scale_losses
+
+        if self.mode == "routed":
+            per_scale_losses = [student_logits_list[0].new_tensor(0.0) for _ in range(num_scales)]
+            active_losses = []
+            for s_idx in range(1, num_scales):
+                k_prev = self.memory_sizes[s_idx - 1]
+                k_curr = self.memory_sizes[s_idx]
+                topk_r = min(self.routed_topk, k_prev, k_curr)
+
+                # Symmetric per-image coarse routing using averaged global teacher views
+                t_prev_views = teacher_logits_list[s_idx - 1].detach().chunk(2)
+                route_scores = 0.5 * (t_prev_views[0] + t_prev_views[1])  # [BS, K_{s-1}]
+                if k_prev <= k_curr:
+                    _, top_slots_prev = route_scores.topk(topk_r, dim=-1, largest=True, sorted=False)
+                    routed_slots = map_slots_between_banks(
+                        top_slots_prev, ptrs_before[s_idx - 1], k_prev, ptrs_before[s_idx], k_curr
+                    )
+                else:
+                    # Fallback if coarser bank is larger than finer bank: route within shared recent K_curr
+                    recency = torch.arange(k_curr, device=device)
+                    shared_prev = recency_aligned_slot_ids(ptrs_before[s_idx - 1], k_prev, recency)
+                    shared_curr = recency_aligned_slot_ids(ptrs_before[s_idx], k_curr, recency)
+                    _, top_rel = route_scores[:, shared_prev].topk(
+                        topk_r, dim=-1, largest=True, sorted=False
+                    )
+                    routed_slots = shared_curr[top_rel]
+
+                s_views = [
+                    torch.gather(sv, dim=1, index=routed_slots)
+                    for sv in student_logits_list[s_idx].chunk(self.ncrops)
+                ]
+                t_probs = [
+                    torch.softmax(torch.gather(tv, dim=1, index=routed_slots), dim=-1)
+                    for tv in teacher_logits_list[s_idx].detach().chunk(2)
+                ]
+                loss_s = self._cross_view_loss_from_probs(s_views, t_probs)
                 per_scale_losses[s_idx] = loss_s
                 active_losses.append(loss_s)
 

@@ -217,9 +217,15 @@ def get_args_parser():
         "--cross_memory_mode",
         default="none",
         type=str,
-        choices=["none", "consensus", "fine_to_coarse", "bidirectional"],
-        help="""Cross-Memory Loss mode over FIFO-recency Aligned Memory Blocks
-        (none | consensus | fine_to_coarse | bidirectional).""",
+        choices=["none", "consensus", "fine_to_coarse", "bidirectional", "routed"],
+        help="""Cross-Memory Loss mode over FIFO-recency Aligned/Routed Memory Blocks
+        (none | consensus | fine_to_coarse | bidirectional | routed).""",
+    )
+    parser.add_argument(
+        "--routed_topk",
+        default=1024,
+        type=int,
+        help="Number of coarse neighbors retrieved per image in --cross_memory_mode routed.",
     )
     parser.add_argument(
         "--cross_memory_weight",
@@ -540,6 +546,7 @@ def train_matryoshka(args):
         memory_sizes=args.memory_sizes,
         partition_sizes=args.partition_sizes,
         mode=args.cross_memory_mode,
+        routed_topk=args.routed_topk,
     )
     memory_banks = nn.ModuleList(
         [

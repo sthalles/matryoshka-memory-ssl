@@ -3,7 +3,11 @@ import torch
 import torch.nn as nn
 
 from criterion import Criterion
-from cross_memory import CrossMemoryCriterion, recency_aligned_slot_ids
+from cross_memory import (
+    CrossMemoryCriterion,
+    map_slots_between_banks,
+    recency_aligned_slot_ids,
+)
 from eval_knn import evaluate_scales_knn
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs, validate_train_dataset
@@ -247,6 +251,16 @@ class TestMatryoshka(unittest.TestCase):
                     torch.equal(bank_small.queue[:, slots_s], bank_large.queue[:, slots_l]),
                     f"Misalignment at step={step} (ptr_s={ptr_s}, ptr_l={ptr_l})",
                 )
+                # Direct slot-to-slot mapping (used by Coarse-to-Fine Memory Routing)
+                query_slots = torch.tensor([[0, 3, 7, 15], [1, 5, 9, 12]])
+                mapped_slots = map_slots_between_banks(query_slots, ptr_s, 16, ptr_l, 64)
+                self.assertTrue(
+                    torch.equal(
+                        bank_small.queue[:, query_slots],
+                        bank_large.queue[:, mapped_slots],
+                    ),
+                    f"Slot mapping mismatch at step={step}",
+                )
 
     def test_cross_memory_all_modes_and_gradients(self):
         torch.manual_seed(0)
@@ -256,12 +270,13 @@ class TestMatryoshka(unittest.TestCase):
         batch_size = 4
 
         for ncrops in (2, 4):
-            for mode in ("none", "consensus", "fine_to_coarse", "bidirectional"):
+            for mode in ("none", "consensus", "fine_to_coarse", "bidirectional", "routed"):
                 crit = CrossMemoryCriterion(
                     ncrops=ncrops,
                     memory_sizes=memory_sizes,
                     partition_sizes=partition_sizes,
                     mode=mode,
+                    routed_topk=8,
                 )
                 s_logits = [
                     torch.randn(ncrops * batch_size, k, requires_grad=True)
@@ -296,6 +311,47 @@ class TestMatryoshka(unittest.TestCase):
                             self.assertGreater(s.grad.abs().sum().item(), 0.0)
                         else:
                             self.assertIsNone(s.grad)
+                elif mode == "routed":
+                    for idx, s in enumerate(s_logits):
+                        if idx == 0:
+                            self.assertIsNone(s.grad)
+                        else:
+                            self.assertIsNotNone(s.grad)
+                            self.assertGreater(s.grad.abs().sum().item(), 0.0)
+
+    def test_routed_mode_selects_exact_coarse_neighbors(self):
+        # Verify routed loss computes cross-entropy strictly over the mapped top-R coarse slots
+        crit = CrossMemoryCriterion(
+            ncrops=2,
+            memory_sizes=[8, 16],
+            partition_sizes=[4, 8],
+            mode="routed",
+            routed_topk=3,
+        )
+        ptrs_before = [4, 12]
+        # Sample 0 prefers coarse slots {0, 1, 2}; sample 1 prefers {5, 6, 7}
+        t0 = torch.full((4, 8), -10.0)
+        t0[0, [0, 1, 2]] = 5.0
+        t0[2, [0, 1, 2]] = 5.0
+        t0[1, [5, 6, 7]] = 5.0
+        t0[3, [5, 6, 7]] = 5.0
+        s0 = torch.zeros(4, 8, requires_grad=True)
+
+        torch.manual_seed(42)
+        s1 = torch.randn(4, 16, requires_grad=True)
+        t1 = torch.randn(4, 16)
+
+        loss, per_scale = crit([s0, s1], [t0, t1], ptrs_before)
+        self.assertEqual(per_scale[0].item(), 0.0)
+        loss.backward()
+
+        # Gradients on s1 must be strictly non-zero ONLY on the mapped top-3 slots for each sample
+        expected_s0 = set(map_slots_between_banks(torch.tensor([0, 1, 2]), 4, 8, 12, 16).tolist())
+        expected_s1 = set(map_slots_between_banks(torch.tensor([5, 6, 7]), 4, 8, 12, 16).tolist())
+        nonzero_row0 = set(torch.nonzero(s1.grad[0].abs() > 0).squeeze(-1).tolist())
+        nonzero_row1 = set(torch.nonzero(s1.grad[1].abs() > 0).squeeze(-1).tolist())
+        self.assertEqual(nonzero_row0, expected_s0)
+        self.assertEqual(nonzero_row1, expected_s1)
 
 
 if __name__ == "__main__":

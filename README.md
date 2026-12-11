@@ -36,6 +36,12 @@ Other Cross-Memory modes (`fine_to_coarse`, `bidirectional`) can be selected via
 ./scripts/train_vits_100ep_multicrop.sh /path/to/imagenet/train
 ```
 
+### Multi-Crop + Coarse-to-Fine Memory Routing
+
+```bash
+./scripts/train_vits_100ep_multicrop_routed.sh /path/to/imagenet/train
+```
+
 ### Matryoshka k-NN Evaluation
 
 Extracts raw Representations once and evaluates weighted k-NN across every Scale prefix (`64, 128, 256, 384`):

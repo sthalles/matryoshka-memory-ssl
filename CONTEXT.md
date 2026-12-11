@@ -28,6 +28,10 @@ _Avoid_: Partition, subgroup, cluster group
 A Memory Block whose slots reference the exact same historical images across two or more Memory Banks by FIFO recency.
 _Avoid_: Shared partition, matched block
 
+**Routed Memory Block**:
+A per-image Memory Block in a finer Scale's Memory Bank composed of the historical images retrieved as nearest coarse neighbors by the preceding Scale's Memory Bank.
+_Avoid_: Hard negative block, zoom block, neighborhood subset
+
 **Within-Memory Loss**:
 Cross-view cross-entropy computed inside a single Scale's Memory Bank.
 _Avoid_: Local loss, intra-scale loss
