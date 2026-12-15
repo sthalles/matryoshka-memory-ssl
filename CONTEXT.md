@@ -32,6 +32,10 @@ _Avoid_: Shared partition, matched block
 A per-image Memory Block in a finer Scale's Memory Bank composed of the historical images retrieved as nearest coarse neighbors by the preceding Scale's Memory Bank.
 _Avoid_: Hard negative block, zoom block, neighborhood subset
 
+**Teacher Diffusion**:
+One-step non-parametric smoothing of a teacher Embedding toward its weighted top-$k$ nearest neighbors in its Scale's Memory Bank before computing teacher target distributions, while keeping raw undiffused Embeddings in the FIFO queue.
+_Avoid_: Memory smoothing, teacher averaging, label propagation
+
 **Within-Memory Loss**:
 Cross-view cross-entropy computed inside a single Scale's Memory Bank.
 _Avoid_: Local loss, intra-scale loss

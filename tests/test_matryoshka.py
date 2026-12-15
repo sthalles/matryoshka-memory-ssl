@@ -353,6 +353,60 @@ class TestMatryoshka(unittest.TestCase):
         self.assertEqual(nonzero_row0, expected_s0)
         self.assertEqual(nonzero_row1, expected_s1)
 
+    def test_routed_progressive_topks(self):
+        torch.manual_seed(0)
+        memory_sizes = [16, 32, 64, 128]
+        partition_sizes = [4, 8, 16, 32]
+        crit = CrossMemoryCriterion(
+            ncrops=2,
+            memory_sizes=memory_sizes,
+            partition_sizes=partition_sizes,
+            mode="routed",
+            routed_topk=[8, 4, 2],
+        )
+        self.assertEqual(crit.routed_topks, [8, 4, 2])
+        s_logits = [torch.randn(8, k, requires_grad=True) for k in memory_sizes]
+        t_logits = [torch.randn(8, k) for k in memory_sizes]
+        loss, per_scale = crit(s_logits, t_logits, [4, 8, 16, 32])
+        self.assertTrue(torch.isfinite(loss).item())
+        self.assertEqual(per_scale[0].item(), 0.0)
+        loss.backward()
+        self.assertIsNone(s_logits[0].grad)
+        for s in s_logits[1:]:
+            self.assertIsNotNone(s.grad)
+
+        with self.assertRaises(ValueError):
+            CrossMemoryCriterion(
+                ncrops=2,
+                memory_sizes=memory_sizes,
+                partition_sizes=partition_sizes,
+                mode="routed",
+                routed_topk=[8, 4],
+            )
+
+    def test_teacher_diffusion_identity_and_raw_enqueue(self):
+        torch.manual_seed(0)
+        bank = MemoryBank(ncrops=2, K=32, out_dim=16)
+        x = nn.functional.normalize(torch.randn(8, 16), dim=-1)  # 2 views * bs=4
+
+        # alpha=0.0 must be bit-for-bit identical to forward()
+        raw = bank(x, update=False)
+        zero_diff = bank.diffuse_and_forward(x, alpha=0.0, topk=8, temp=0.07, update=False)
+        self.assertTrue(torch.equal(raw, zero_diff))
+
+        # alpha>0 produces valid cosine similarities in [-1, 1] and differs from raw
+        ptr_before = int(bank.queue_ptr.item())
+        diff_logits = bank.diffuse_and_forward(x, alpha=0.25, topk=4, temp=0.07, update=True)
+        self.assertEqual(diff_logits.shape, raw.shape)
+        self.assertTrue(torch.isfinite(diff_logits).all().item())
+        self.assertLessEqual(diff_logits.abs().max().item(), 1.0 + 1e-5)
+        self.assertFalse(torch.allclose(raw, diff_logits))
+
+        # FIFO enqueue must strictly store the RAW undiffused second teacher view
+        expected_enqueued = x.chunk(2)[1].T
+        actual_enqueued = bank.queue[:, ptr_before : ptr_before + 4]
+        self.assertTrue(torch.allclose(actual_enqueued, expected_enqueued, atol=1e-6))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,11 +52,37 @@ class MemoryBank(nn.Module):
         return self.queue.clone().detach()
 
     def forward(self, x, update=False):
-        logits = x @ self.queue.clone().detach()
+        logits = x @ self.queue.clone().detach().to(x.dtype)
         if update:
             # assume the queue is only updated with the teacher embeddings and there are only two views
             x2 = x.detach().chunk(2)[1]
-            # x_ = torch.stack(x_, dim=0).mean(dim=0)
-            # x_ = nn.functional.normalize(x_, dim=-1, eps=1e-6)
+            self.update_queue(x2)
+        return logits
+
+    @torch.no_grad()
+    def diffuse_and_forward(self, x, alpha=0.0, topk=8, temp=0.07, update=False):
+        """Compute teacher logits with optional 1-step Memory-Graph Teacher Diffusion.
+
+        FIFO enqueue always stores the raw undiffused Embedding `x` so repeated
+        diffusion never recursively smooths or collapses the Memory Bank.
+        """
+        queue = self.queue.clone().detach()
+        raw_logits = x @ queue.to(x.dtype)
+        if alpha > 0.0 and topk > 0:
+            k = min(int(topk), self.K)
+            top_sim, top_idx = raw_logits.float().topk(k, dim=-1, largest=True, sorted=False)
+            weights = torch.softmax(top_sim / temp, dim=-1)  # [N, k]
+            neighbors = queue.T[top_idx]  # [N, k, D]
+            centroid = torch.sum(weights.unsqueeze(-1) * neighbors, dim=1)
+            centroid = nn.functional.normalize(centroid, dim=-1, eps=1e-6)
+            diffused = nn.functional.normalize(
+                (1.0 - alpha) * x.float() + alpha * centroid, dim=-1, eps=1e-6
+            ).to(x.dtype)
+            logits = diffused @ queue.to(x.dtype)
+        else:
+            logits = raw_logits
+
+        if update:
+            x2 = x.detach().chunk(2)[1]
             self.update_queue(x2)
         return logits

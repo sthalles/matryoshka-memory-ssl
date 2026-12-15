@@ -42,6 +42,14 @@ Other Cross-Memory modes (`fine_to_coarse`, `bidirectional`) can be selected via
 ./scripts/train_vits_100ep_multicrop_routed.sh /path/to/imagenet/train
 ```
 
+### Multi-Crop + Active External Memory (Progressive Routing + Teacher Diffusion)
+
+```bash
+./scripts/train_vits_100ep_multicrop_active.sh /path/to/imagenet/train
+# Or submit directly on Fox Slurm (runs 100-ep training + Matryoshka k-NN eval):
+sbatch scripts/sbatch_vits_100ep_active.sh
+```
+
 ### Matryoshka k-NN Evaluation
 
 Extracts raw Representations once and evaluates weighted k-NN across every Scale prefix (`64, 128, 256, 384`):

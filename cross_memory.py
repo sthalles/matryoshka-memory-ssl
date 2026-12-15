@@ -57,7 +57,20 @@ class CrossMemoryCriterion(nn.Module):
         self.memory_sizes = list(memory_sizes)
         self.partition_sizes = list(partition_sizes)
         self.mode = mode
-        self.routed_topk = routed_topk
+
+        num_routed = max(len(self.memory_sizes) - 1, 0)
+        if isinstance(routed_topk, int):
+            self.routed_topks = [routed_topk] * num_routed
+        else:
+            topks = list(routed_topk)
+            if len(topks) == 1:
+                self.routed_topks = topks * num_routed
+            elif len(topks) == num_routed:
+                self.routed_topks = topks
+            else:
+                raise ValueError(
+                    f"routed_topk length ({len(topks)}) must be 1 or match num_scales - 1 ({num_routed})."
+                )
 
     @staticmethod
     def _cross_entropy_from_probs(student_logits, teacher_probs):
@@ -163,7 +176,7 @@ class CrossMemoryCriterion(nn.Module):
             for s_idx in range(1, num_scales):
                 k_prev = self.memory_sizes[s_idx - 1]
                 k_curr = self.memory_sizes[s_idx]
-                topk_r = min(self.routed_topk, k_prev, k_curr)
+                topk_r = min(self.routed_topks[s_idx - 1], k_prev, k_curr)
 
                 # Symmetric per-image coarse routing using averaged global teacher views
                 t_prev_views = teacher_logits_list[s_idx - 1].detach().chunk(2)

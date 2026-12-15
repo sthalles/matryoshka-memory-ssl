@@ -223,9 +223,37 @@ def get_args_parser():
     )
     parser.add_argument(
         "--routed_topk",
-        default=1024,
+        default=[1024],
+        nargs="+",
         type=int,
-        help="Number of coarse neighbors retrieved per image in --cross_memory_mode routed.",
+        help="""Number of coarse neighbors retrieved per image in --cross_memory_mode routed.
+        Pass 1 value to share across routed Scales or len(scales)-1 values for progressive zoom
+        (e.g. 1024 512 256).""",
+    )
+    parser.add_argument(
+        "--teacher_diffusion_alpha",
+        default=0.0,
+        type=float,
+        help="Residual weight (0 = off) for 1-step Memory-Graph Teacher Diffusion.",
+    )
+    parser.add_argument(
+        "--teacher_diffusion_ks",
+        default=[16, 12, 8, 4],
+        nargs="+",
+        type=int,
+        help="Top-k Memory Bank neighbors per Scale for Teacher Diffusion (1 value or len(scales)).",
+    )
+    parser.add_argument(
+        "--teacher_diffusion_temp",
+        default=0.07,
+        type=float,
+        help="Temperature for softmax neighbor weighting during Teacher Diffusion.",
+    )
+    parser.add_argument(
+        "--teacher_diffusion_warmup_epochs",
+        default=15,
+        type=int,
+        help="Linear warmup epochs (0 -> teacher_diffusion_alpha) for Teacher Diffusion.",
     )
     parser.add_argument(
         "--cross_memory_weight",
@@ -485,9 +513,19 @@ def train_matryoshka(args):
         embed_dim,
         global_batch_size,
     )
+    if len(args.teacher_diffusion_ks) == 1:
+        args.teacher_diffusion_ks = args.teacher_diffusion_ks * len(args.scales)
+    elif len(args.teacher_diffusion_ks) != len(args.scales):
+        raise ValueError(
+            f"--teacher_diffusion_ks length ({len(args.teacher_diffusion_ks)}) "
+            f"must be 1 or match --scales ({len(args.scales)})."
+        )
     print(
         f"Matryoshka config: scales={args.scales}, memory_sizes={args.memory_sizes}, "
-        f"partition_sizes={args.partition_sizes}, global_batch_size={global_batch_size}",
+        f"partition_sizes={args.partition_sizes}, global_batch_size={global_batch_size}, "
+        f"cross_memory_mode={args.cross_memory_mode}, routed_topk={args.routed_topk}, "
+        f"teacher_diffusion_alpha={args.teacher_diffusion_alpha}, "
+        f"teacher_diffusion_ks={args.teacher_diffusion_ks}",
         flush=True,
     )
 
@@ -613,6 +651,14 @@ def train_matryoshka(args):
         warmup_epochs=args.cross_memory_warmup_epochs if args.cross_memory_mode != "none" else 0,
         start_warmup_value=0.0,
     )
+    diffusion_alpha_schedule = utils.cosine_scheduler(
+        base_value=args.teacher_diffusion_alpha,
+        final_value=args.teacher_diffusion_alpha,
+        epochs=args.epochs,
+        niter_per_ep=len(data_loader),
+        warmup_epochs=args.teacher_diffusion_warmup_epochs if args.teacher_diffusion_alpha > 0 else 0,
+        start_warmup_value=0.0,
+    )
     # momentum parameter is increased to 1. during training with a cosine schedule
     momentum_schedule = utils.cosine_scheduler(
         args.momentum_teacher, 1, args.epochs, len(data_loader)
@@ -708,6 +754,7 @@ def train_matryoshka(args):
             teacher_temp_schedule,
             ko_weight_schedule,
             cross_weight_schedule,
+            diffusion_alpha_schedule,
             epoch,
             fp16_scaler,
             random_partitionings,
@@ -772,6 +819,7 @@ def train_one_epoch(
     teacher_temp_schedule,
     ko_weight_schedule,
     cross_weight_schedule,
+    diffusion_alpha_schedule,
     epoch,
     fp16_scaler,
     random_partitionings,
@@ -801,6 +849,7 @@ def train_one_epoch(
         m = momentum_schedule[it]
         teacher_temp = teacher_temp_schedule[it]
         cross_weight = cross_weight_schedule[it]
+        diffusion_alpha = diffusion_alpha_schedule[it]
 
         learning_rates.update(lr)
 
@@ -847,7 +896,13 @@ def train_one_epoch(
                 ptrs_before.append(int(memory_banks[s_idx].queue_ptr.item()))
 
                 s_logits = memory_banks[s_idx](s_emb)
-                t_logits = memory_banks[s_idx](t_emb, update=True)
+                t_logits = memory_banks[s_idx].diffuse_and_forward(
+                    t_emb,
+                    alpha=diffusion_alpha,
+                    topk=args.teacher_diffusion_ks[s_idx],
+                    temp=args.teacher_diffusion_temp,
+                    update=True,
+                )
 
                 s_logits = s_logits / args.student_temp
                 t_logits = t_logits / teacher_temp
@@ -918,6 +973,7 @@ def train_one_epoch(
             with torch.no_grad():
                 summary_writer.add_scalar("metric/ko/weight", ko_weight_schedule[it], it)
                 summary_writer.add_scalar("metric/cross_memory_weight", cross_weight, it)
+                summary_writer.add_scalar("metric/teacher_diffusion_alpha", diffusion_alpha, it)
                 summary_writer.add_scalar("metric/lr", lr, it)
                 summary_writer.add_scalar("metric/momentum", m, it)
                 summary_writer.add_scalar("metric/teacher_temp", teacher_temp, it)
