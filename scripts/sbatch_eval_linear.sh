@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=matryoshka_linprobe
+#SBATCH --account=ec35
+#SBATCH --partition=accel
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
+#SBATCH --gres=gpu:a100:1
+#SBATCH --time=1-00:00:00
+#SBATCH --output=runs/slurm_linprobe_%j.log
+
+# Usage:
+#   sbatch scripts/sbatch_eval_linear.sh <checkpoint.pth> <output_dir>
+
+set -euo pipefail
+
+CKPT_PATH="${1:?Usage: sbatch $0 <checkpoint.pth> <output_dir>}"
+OUT_DIR="${2:?Usage: sbatch $0 <checkpoint.pth> <output_dir>}"
+
+export PATH="/fp/homes01/u01/ec-thallesss/.conda/envs/pt2/bin:${PATH}"
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
+export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
+
+REPO_DIR="/fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl"
+DATA_ROOT="/fp/projects01/ec35/data/IN2012"
+
+cd "${REPO_DIR}"
+mkdir -p "${OUT_DIR}"
+
+torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_linear.py \
+  --arch vit_small \
+  --patch_size 16 \
+  --scales 64 128 256 384 \
+  --n_last_blocks 4 \
+  --include_multi_block true \
+  --checkpoint_key teacher \
+  --epochs 100 \
+  --lr 0.001 \
+  --batch_size_per_gpu 256 \
+  --num_workers 10 \
+  --data_path "${DATA_ROOT}" \
+  --pretrained_weights "${CKPT_PATH}" \
+  --output_dir "${OUT_DIR}" \
+  2>&1 | tee -a "${OUT_DIR}/linear_train.log"

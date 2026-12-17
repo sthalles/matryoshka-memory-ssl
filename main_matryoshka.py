@@ -513,13 +513,16 @@ def train_matryoshka(args):
         embed_dim,
         global_batch_size,
     )
-    if len(args.teacher_diffusion_ks) == 1:
-        args.teacher_diffusion_ks = args.teacher_diffusion_ks * len(args.scales)
-    elif len(args.teacher_diffusion_ks) != len(args.scales):
-        raise ValueError(
-            f"--teacher_diffusion_ks length ({len(args.teacher_diffusion_ks)}) "
-            f"must be 1 or match --scales ({len(args.scales)})."
-        )
+    if args.teacher_diffusion_alpha > 0:
+        if len(args.teacher_diffusion_ks) == 1:
+            args.teacher_diffusion_ks = args.teacher_diffusion_ks * len(args.scales)
+        elif len(args.teacher_diffusion_ks) != len(args.scales):
+            raise ValueError(
+                f"--teacher_diffusion_ks length ({len(args.teacher_diffusion_ks)}) "
+                f"must be 1 or match --scales ({len(args.scales)})."
+            )
+    else:
+        args.teacher_diffusion_ks = [0] * len(args.scales)
     print(
         f"Matryoshka config: scales={args.scales}, memory_sizes={args.memory_sizes}, "
         f"partition_sizes={args.partition_sizes}, global_batch_size={global_batch_size}, "

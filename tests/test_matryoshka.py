@@ -9,6 +9,7 @@ from cross_memory import (
     recency_aligned_slot_ids,
 )
 from eval_knn import evaluate_scales_knn
+from eval_linear import MatryoshkaLinearProbes
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs, validate_train_dataset
 from memory_bank import MemoryBank
@@ -406,6 +407,29 @@ class TestMatryoshka(unittest.TestCase):
         expected_enqueued = x.chunk(2)[1].T
         actual_enqueued = bank.queue[:, ptr_before : ptr_before + 4]
         self.assertTrue(torch.allclose(actual_enqueued, expected_enqueued, atol=1e-6))
+
+    def test_matryoshka_linear_probes_and_scaled_lrs(self):
+        probes = MatryoshkaLinearProbes(
+            scales=[64, 128, 256, 384],
+            embed_dim=384,
+            n_last_blocks=4,
+            num_labels=10,
+            include_multi_block=True,
+        )
+        last_cls = torch.randn(4, 384)
+        concat_cls = torch.randn(4, 384 * 4)
+        outputs = probes(last_cls, concat_cls)
+        self.assertEqual(
+            set(outputs.keys()),
+            {"scale_64", "scale_128", "scale_256", "scale_384", "dino_4blk"},
+        )
+        for logits in outputs.values():
+            self.assertEqual(logits.shape, (4, 10))
+
+        groups = {g["head_name"]: g["lr"] for g in probes.param_groups_with_scaled_lr(0.001, ref_dim=1536)}
+        self.assertAlmostEqual(groups["dino_4blk"], 0.001)
+        self.assertAlmostEqual(groups["scale_384"], 0.004)
+        self.assertAlmostEqual(groups["scale_64"], 0.024)
 
 
 if __name__ == "__main__":
