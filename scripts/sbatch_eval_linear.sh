@@ -4,9 +4,9 @@
 #SBATCH --partition=accel
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=24
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:a100:2
 #SBATCH --time=1-00:00:00
 #SBATCH --output=runs/slurm_linprobe_%j.log
 
@@ -28,7 +28,7 @@ DATA_ROOT="/fp/projects01/ec35/data/IN2012"
 cd "${REPO_DIR}"
 mkdir -p "${OUT_DIR}"
 
-torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_linear.py \
+torchrun --nproc_per_node=2 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_linear.py \
   --arch vit_small \
   --patch_size 16 \
   --scales 64 128 256 384 \
@@ -37,7 +37,7 @@ torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eva
   --checkpoint_key teacher \
   --epochs 100 \
   --lr 0.001 \
-  --batch_size_per_gpu 256 \
+  --batch_size_per_gpu 128 \
   --num_workers 10 \
   --data_path "${DATA_ROOT}" \
   --pretrained_weights "${CKPT_PATH}" \
