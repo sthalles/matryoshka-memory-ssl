@@ -17,6 +17,12 @@ set -euo pipefail
 
 CKPT_PATH="${1:?Usage: sbatch $0 <checkpoint.pth> <output_dir>}"
 OUT_DIR="${2:?Usage: sbatch $0 <checkpoint.pth> <output_dir>}"
+ARCH="${ARCH:-vit_small}"
+if [[ "${ARCH}" == "vit_base" ]]; then
+  SCALES=(48 96 192 384 768)
+else
+  SCALES=(64 128 256 384)
+fi
 
 export PATH="/fp/homes01/u01/ec-thallesss/.conda/envs/pt2/bin:${PATH}"
 export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
@@ -29,9 +35,9 @@ cd "${REPO_DIR}"
 mkdir -p "${OUT_DIR}"
 
 torchrun --nproc_per_node=2 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_linear.py \
-  --arch vit_small \
+  --arch "${ARCH}" \
   --patch_size 16 \
-  --scales 64 128 256 384 \
+  --scales "${SCALES[@]}" \
   --n_last_blocks 4 \
   --include_multi_block true \
   --checkpoint_key teacher \

@@ -24,6 +24,18 @@ CKPT_PATH="${1:?Usage: sbatch $0 <checkpoint.pth> <output_dir> [linear_checkpoin
 OUT_DIR="${2:?Usage: sbatch $0 <checkpoint.pth> <output_dir> [linear_checkpoint.pth]}"
 LINEAR_CKPT="${3:-}"
 CKPT_KEY="${CKPT_KEY:-teacher}"
+ARCH="${ARCH:-vit_small}"
+if [[ "${ARCH}" == "vit_base" ]]; then
+  KNN_SCALES=(12 24 48 96 192 384 768)
+  NORM_SCALES=(48 96 192 384 768)
+  RERANK_COARSE=(48 96 192)
+  RERANK_FINE=768
+else
+  KNN_SCALES=(8 16 32 64 128 256 384)
+  NORM_SCALES=(64 128 256 384)
+  RERANK_COARSE=(32 64 128)
+  RERANK_FINE=384
+fi
 
 export PATH="/fp/homes01/u01/ec-thallesss/.conda/envs/pt2/bin:${PATH}"
 export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
@@ -38,16 +50,16 @@ IN_R_PATH="/fp/projects01/ec35/data/imagenet-r"
 cd "${REPO_DIR}"
 mkdir -p "${OUT_DIR}"
 
-echo "=== [1/3] Multi-Scale Extreme-Low-Dim k-NN (8..384) ==="
+echo "=== [1/3] Multi-Scale Extreme-Low-Dim k-NN (${ARCH}) ==="
 torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_knn.py \
-  --arch vit_small \
+  --arch "${ARCH}" \
   --patch_size 16 \
   --data_path "${IN1K_ROOT}" \
   --pretrained_weights "${CKPT_PATH}" \
   --checkpoint_key "${CKPT_KEY}" \
   --batch_size_per_gpu 256 \
   --num_workers 8 \
-  --scales 8 16 32 64 128 256 384 \
+  --scales "${KNN_SCALES[@]}" \
   --nb_knn 10 20 100 200 \
   --output_file "${OUT_DIR}/knn_lowdim_eval.txt"
 
@@ -55,13 +67,13 @@ echo "=== [2/3] Multi-Scale & 2-Stage Coarse-to-Fine Retrieval (ROxford5k / RPar
 python eval_retrieval.py \
   --pretrained_weights "${CKPT_PATH}" \
   --checkpoint_key "${CKPT_KEY}" \
-  --arch vit_small \
+  --arch "${ARCH}" \
   --patch_size 16 \
   --data_path "${REVISITOP_ROOT}" \
   --datasets roxford5k rparis6k \
-  --scales 8 16 32 64 128 256 384 \
-  --rerank_coarse_scales 32 64 128 \
-  --rerank_fine_scale 384 \
+  --scales "${KNN_SCALES[@]}" \
+  --rerank_coarse_scales "${RERANK_COARSE[@]}" \
+  --rerank_fine_scale "${RERANK_FINE}" \
   --shortlist_sizes 50 100 200 500 \
   --imsize 512 \
   --num_workers 4 \
@@ -71,9 +83,9 @@ echo "=== [3/3] Layer-Wise Token Norms, Val Geometry, and OOD Robustness ==="
 OOD_ARGS=(
   --pretrained_weights "${CKPT_PATH}"
   --checkpoint_key "${CKPT_KEY}"
-  --arch vit_small
+  --arch "${ARCH}"
   --patch_size 16
-  --scales 64 128 256 384
+  --scales "${NORM_SCALES[@]}"
   --in1k_val_dir "${IN1K_ROOT}/val"
   --max_norm_images 5000
   --imagenet_a_path "${IN_A_PATH}"

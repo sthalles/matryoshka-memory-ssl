@@ -23,6 +23,7 @@ from eval_ood_and_norms import (
     masked_topk_accuracy,
 )
 from eval_retrieval import compute_map, rank_single_scale, rank_two_stage
+from franca_mrl import MRLDINOHead, MRLDINOLoss
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs, validate_train_dataset
 from memory_bank import MemoryBank
@@ -525,6 +526,60 @@ class TestMatryoshka(unittest.TestCase):
         collapsed = scalars @ v
         res_col = compute_effective_rank(collapsed)
         self.assertAlmostEqual(res_col["effective_rank"], 1.0, places=2)
+
+    def test_franca_mrl_head_and_sinkhorn_loss(self):
+        torch.manual_seed(0)
+        scales = [48, 96, 192, 384, 768]
+        head = MRLDINOHead(
+            in_dim=768,
+            out_dim=256,
+            hidden_dim=64,
+            bottleneck_dim=32,
+            nesting_list=scales,
+        )
+        self.assertEqual(head.prototype_counts, [16, 32, 64, 128, 256])
+
+        x_s = torch.randn(12, 768, requires_grad=True)  # 3 crops * bs=4
+        x_t = torch.randn(8, 768)  # 2 global crops * bs=4
+        s_out = head(x_s)
+        with torch.no_grad():
+            t_out = head(x_t)
+
+        loss_fn = MRLDINOLoss(student_temp=0.1, sinkhorn_iterations=3)
+        t_probs = loss_fn.sinkhorn_knopp_teacher(t_out, teacher_temp=0.07)
+        for p, n_proto in zip(t_probs, head.prototype_counts):
+            self.assertEqual(p.shape, (8, n_proto))
+            self.assertTrue(torch.allclose(p.sum(dim=-1), torch.ones(8), atol=1e-4))
+
+        loss, per_scale = loss_fn(s_out, t_out, teacher_temp=0.07, n_student_crops=3, n_teacher_crops=2)
+        self.assertTrue(torch.isfinite(loss).item())
+        self.assertEqual(len(per_scale), 5)
+        loss.backward()
+        self.assertIsNotNone(x_s.grad)
+        self.assertTrue(torch.isfinite(x_s.grad).all().item())
+
+    def test_vitb_five_scale_active_memory_config(self):
+        scales, mems, parts = resolve_scale_configs(
+            [48, 96, 192, 384, 768],
+            [4096, 8192, 16384, 32768, 65536],
+            [1024, 2048, 4096, 8192, 16384],
+            embed_dim=768,
+            global_batch_size=512,
+        )
+        self.assertEqual(scales, [48, 96, 192, 384, 768])
+        crit = CrossMemoryCriterion(
+            ncrops=2,
+            memory_sizes=[16, 32, 64, 128, 256],
+            partition_sizes=[4, 8, 16, 32, 64],
+            mode="routed",
+            routed_topk=[8, 8, 4, 2],
+        )
+        s_logits = [torch.randn(4, k, requires_grad=True) for k in [16, 32, 64, 128, 256]]
+        t_logits = [torch.randn(4, k) for k in [16, 32, 64, 128, 256]]
+        loss, per_scale = crit(s_logits, t_logits, [4, 8, 16, 32, 64])
+        self.assertTrue(torch.isfinite(loss).item())
+        self.assertEqual(len(per_scale), 5)
+        self.assertEqual(per_scale[0].item(), 0.0)
 
 
 if __name__ == "__main__":
