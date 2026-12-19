@@ -1,4 +1,11 @@
+import io
+import os
+import tarfile
+import tempfile
 import unittest
+
+import numpy as np
+from PIL import Image
 import torch
 import torch.nn as nn
 
@@ -10,6 +17,12 @@ from cross_memory import (
 )
 from eval_knn import evaluate_scales_knn
 from eval_linear import MatryoshkaLinearProbes
+from eval_ood_and_norms import (
+    TarWnidDataset,
+    compute_effective_rank,
+    masked_topk_accuracy,
+)
+from eval_retrieval import compute_map, rank_single_scale, rank_two_stage
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs, validate_train_dataset
 from memory_bank import MemoryBank
@@ -430,6 +443,88 @@ class TestMatryoshka(unittest.TestCase):
         self.assertAlmostEqual(groups["dino_4blk"], 0.001)
         self.assertAlmostEqual(groups["scale_384"], 0.004)
         self.assertAlmostEqual(groups["scale_64"], 0.024)
+
+    def test_retrieval_map_and_two_stage_rerank(self):
+        # 1. Exact mAP with junk ignored
+        ranks = np.array([[2, 0], [0, 2], [1, 1], [3, 3]])  # 4 db, 2 queries
+        gnd = [
+            {"ok": [0], "junk": [2]},  # junk at rank 0 is skipped -> ok is effectively rank 0 -> AP=1.0
+            {"ok": [0, 2], "junk": []},  # ok at ranks 0 and 1 -> AP=1.0
+        ]
+        mean_ap, mean_prs = compute_map(ranks, gnd, kappas=(1, 5))
+        self.assertAlmostEqual(mean_ap, 1.0, places=4)
+        self.assertAlmostEqual(float(mean_prs[0]), 1.0, places=4)
+
+        # 2. Two-stage coarse-to-fine rerank matches full fine when M = N_db
+        torch.manual_seed(7)
+        q = torch.randn(5, 32)
+        db = torch.randn(20, 32)
+        full_fine = rank_single_scale(q, db, scale=32)
+        two_stage_all = rank_two_stage(q, db, coarse_scale=8, fine_scale=32, shortlist_size=20)
+        self.assertTrue(np.array_equal(full_fine, two_stage_all))
+
+        # 3. Two-stage rerank fixes coarse tie inside shortlist using fine coordinates
+        q_toy = torch.tensor([[1.0, 0.0, 1.0, 0.0]])
+        db_toy = torch.tensor([
+            [1.0, 0.0, -1.0, 0.0],  # tied on coarse [:2], opposite on fine [:4]
+            [1.0, 0.0,  1.0, 0.0],  # tied on coarse [:2], identical on fine [:4]
+            [-1.0, 0.0, 0.0, 0.0],  # far negative
+        ])
+        reranked = rank_two_stage(q_toy, db_toy, coarse_scale=2, fine_scale=4, shortlist_size=2)
+        self.assertEqual(int(reranked[0, 0]), 1)
+        self.assertEqual(int(reranked[1, 0]), 0)
+
+    def test_masked_ood_topk_accuracy(self):
+        # 10-class full space; valid subset is {2, 5, 8}
+        valid = torch.tensor([2, 5, 8], dtype=torch.long)
+        logits = torch.zeros(2, 10)
+        # Sample 0: true class=5, huge distractor at invalid class 0 must be ignored
+        logits[0, 0] = 100.0
+        logits[0, 5] = 2.0
+        logits[0, 2] = 1.0
+        # Sample 1: true class=8, valid class 2 beats 8 (wrong top1, right top2)
+        logits[1, 1] = 50.0
+        logits[1, 2] = 3.0
+        logits[1, 8] = 1.5
+        targets = torch.tensor([5, 8], dtype=torch.long)
+        c1, c2 = masked_topk_accuracy(logits, targets, valid, topk=(1, 2))
+        self.assertEqual(c1, 1.0)
+        self.assertEqual(c2, 2.0)
+
+    def test_tar_wnid_dataset_loading(self):
+        wnid_map = {"n00000001": 10, "n00000002": 42}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tar_path = os.path.join(tmpdir, "toy_ood.tar")
+            with tarfile.open(tar_path, "w") as tf:
+                for wnid, fname in [("n00000001", "a.jpg"), ("n00000002", "b.png"), ("ignored", "c.jpg")]:
+                    buf = io.BytesIO()
+                    Image.new("RGB", (16, 16), color=(128, 64, 32)).save(buf, format="JPEG")
+                    raw = buf.getvalue()
+                    info = tarfile.TarInfo(name=f"root/{wnid}/{fname}")
+                    info.size = len(raw)
+                    tf.addfile(info, io.BytesIO(raw))
+
+            ds = TarWnidDataset(tar_path, wnid_map)
+            self.assertEqual(len(ds), 2)
+            self.assertEqual(ds.valid_in1k_indices, [10, 42])
+            img0, lbl0 = ds[0]
+            img1, lbl1 = ds[1]
+            self.assertEqual(img0.size, (16, 16))
+            self.assertEqual((lbl0, lbl1), (10, 42))
+
+    def test_compute_effective_rank_bounds(self):
+        torch.manual_seed(0)
+        iso = torch.randn(512, 32)
+        res_iso = compute_effective_rank(iso)
+        self.assertGreater(res_iso["effective_rank"], 25.0)
+        self.assertLessEqual(res_iso["effective_rank"], 32.0)
+
+        # Rank-1 features must have effective rank ~ 1.0
+        v = torch.randn(1, 32)
+        scalars = torch.randn(128, 1)
+        collapsed = scalars @ v
+        res_col = compute_effective_rank(collapsed)
+        self.assertAlmostEqual(res_col["effective_rank"], 1.0, places=2)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=matryoshka_suite
+#SBATCH --account=ec35
+#SBATCH --partition=accel
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=12
+#SBATCH --mem=64G
+#SBATCH --gres=gpu:a100:1
+#SBATCH --time=02:00:00
+#SBATCH --output=runs/slurm_eval_suite_%j.log
+
+# Fast frozen-backbone multi-scale evaluation suite (~15-25 min on 1x A100):
+#   1. Extreme-low-dim + full multi-scale k-NN (8, 16, 32, 64, 128, 256, 384)
+#   2. Multi-scale + 2-stage coarse-to-fine retrieval (ROxford5k & RParis6k)
+#   3. Layer-wise token norms (Franca Fig. 10), val RankMe, and optional OOD (IN-A/IN-R)
+#
+# Usage:
+#   sbatch scripts/sbatch_eval_suite.sh <checkpoint.pth> <output_dir> [linear_checkpoint.pth]
+
+set -euo pipefail
+
+CKPT_PATH="${1:?Usage: sbatch $0 <checkpoint.pth> <output_dir> [linear_checkpoint.pth]}"
+OUT_DIR="${2:?Usage: sbatch $0 <checkpoint.pth> <output_dir> [linear_checkpoint.pth]}"
+LINEAR_CKPT="${3:-}"
+CKPT_KEY="${CKPT_KEY:-teacher}"
+
+export PATH="/fp/homes01/u01/ec-thallesss/.conda/envs/pt2/bin:${PATH}"
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
+export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
+
+REPO_DIR="/fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl"
+IN1K_ROOT="/fp/projects01/ec35/data/IN2012"
+REVISITOP_ROOT="/fp/projects01/ec35/data/revisitop/data/datasets"
+IN_A_PATH="/fp/projects01/ec35/data/imagenet-a"
+IN_R_PATH="/fp/projects01/ec35/data/imagenet-r"
+
+cd "${REPO_DIR}"
+mkdir -p "${OUT_DIR}"
+
+echo "=== [1/3] Multi-Scale Extreme-Low-Dim k-NN (8..384) ==="
+torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_knn.py \
+  --arch vit_small \
+  --patch_size 16 \
+  --data_path "${IN1K_ROOT}" \
+  --pretrained_weights "${CKPT_PATH}" \
+  --checkpoint_key "${CKPT_KEY}" \
+  --batch_size_per_gpu 256 \
+  --num_workers 8 \
+  --scales 8 16 32 64 128 256 384 \
+  --nb_knn 10 20 100 200 \
+  --output_file "${OUT_DIR}/knn_lowdim_eval.txt"
+
+echo "=== [2/3] Multi-Scale & 2-Stage Coarse-to-Fine Retrieval (ROxford5k / RParis6k) ==="
+python eval_retrieval.py \
+  --pretrained_weights "${CKPT_PATH}" \
+  --checkpoint_key "${CKPT_KEY}" \
+  --arch vit_small \
+  --patch_size 16 \
+  --data_path "${REVISITOP_ROOT}" \
+  --datasets roxford5k rparis6k \
+  --scales 8 16 32 64 128 256 384 \
+  --rerank_coarse_scales 32 64 128 \
+  --rerank_fine_scale 384 \
+  --shortlist_sizes 50 100 200 500 \
+  --imsize 512 \
+  --num_workers 4 \
+  --output_dir "${OUT_DIR}"
+
+echo "=== [3/3] Layer-Wise Token Norms, Val Geometry, and OOD Robustness ==="
+OOD_ARGS=(
+  --pretrained_weights "${CKPT_PATH}"
+  --checkpoint_key "${CKPT_KEY}"
+  --arch vit_small
+  --patch_size 16
+  --scales 64 128 256 384
+  --in1k_val_dir "${IN1K_ROOT}/val"
+  --max_norm_images 5000
+  --imagenet_a_path "${IN_A_PATH}"
+  --imagenet_r_path "${IN_R_PATH}"
+  --batch_size 128
+  --num_workers 8
+  --output_dir "${OUT_DIR}"
+)
+if [[ -n "${LINEAR_CKPT}" ]]; then
+  OOD_ARGS+=(--linear_checkpoint "${LINEAR_CKPT}")
+fi
+python eval_ood_and_norms.py "${OOD_ARGS[@]}"
+
+echo "=== Eval suite completed cleanly: ${OUT_DIR} ==="
