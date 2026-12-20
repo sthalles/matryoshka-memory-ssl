@@ -26,7 +26,14 @@ from eval_retrieval import compute_map, rank_single_scale, rank_two_stage
 from franca_mrl import MRLDINOHead, MRLDINOLoss
 from head import MatryoshkaProjectionHead
 from main_matryoshka import resolve_scale_configs, validate_train_dataset
+from masking import MaskingGenerator, sample_batch_patch_masks
 from memory_bank import MemoryBank
+from patch_memory import (
+    PatchMemoryCriterion,
+    build_patch_memory_banks,
+    resolve_patch_memory_configs,
+    select_patch_indices_for_enqueue,
+)
 from random_partition import RandomPartition
 import models
 import utils
@@ -580,6 +587,123 @@ class TestMatryoshka(unittest.TestCase):
         self.assertTrue(torch.isfinite(loss).item())
         self.assertEqual(len(per_scale), 5)
         self.assertEqual(per_scale[0].item(), 0.0)
+
+    def test_cyclic_mask_and_batch_sampling(self):
+        gen = MaskingGenerator(input_size=(14, 14), use_block_masking=True, use_inverse_block=True, roll=True)
+        m = gen(50)
+        self.assertEqual(m.shape, (14, 14))
+        self.assertEqual(int(m.sum()), 50)
+
+        batch_masks = sample_batch_patch_masks(batch_size=8, mask_generator=gen, mask_prob=0.5, mask_ratio_min=0.1, mask_ratio_max=0.5)
+        self.assertEqual(tuple(batch_masks.shape), (8, 14, 14))
+        self.assertEqual(batch_masks.dtype, torch.bool)
+        masked_imgs = (batch_masks.flatten(1).sum(dim=1) > 0).sum().item()
+        self.assertEqual(masked_imgs, 4)
+
+    def test_patch_memory_configs_and_enqueue_selection(self):
+        mems, parts = resolve_patch_memory_configs(
+            [64, 128, 256, 384],
+            [1024, 2048, 4096, 8192],
+            [256, 512, 1024, 2048],
+            enqueue_global_batch=1024,
+        )
+        self.assertEqual(mems, [1024, 2048, 4096, 8192])
+        self.assertEqual(parts, [256, 512, 1024, 2048])
+
+        with self.assertRaises(ValueError):
+            resolve_patch_memory_configs([64, 128], [1500, 2048], [256, 512], enqueue_global_batch=1024)
+
+        # attn_salient must strictly pick from top-attended patches
+        cls_attn = torch.full((4, 16), 1e-4)
+        cls_attn[:, [3, 7, 11, 15]] = 10.0  # top 25% = 4 patches
+        chosen = select_patch_indices_for_enqueue(
+            batch_size=4,
+            num_patches=16,
+            patches_per_image=2,
+            mode="attn_salient",
+            cls_attn=cls_attn,
+            salient_top_frac=0.25,
+        )
+        self.assertEqual(tuple(chosen.shape), (4, 2))
+        for row in chosen.tolist():
+            self.assertEqual(len(set(row)), 2)
+            self.assertTrue(set(row).issubset({3, 7, 11, 15}))
+
+    def test_patch_memory_criterion_within_and_routed_gradients(self):
+        torch.manual_seed(0)
+        crit = PatchMemoryCriterion(
+            memory_sizes=[8, 16],
+            partition_sizes=[4, 8],
+            cross_mode="routed",
+            routed_topk=[3],
+        )
+        ptrs_before = [4, 12]
+        # Construct deterministic top-3 coarse teacher patch neighbors
+        t0 = torch.full((2, 8), -10.0)
+        t0[0, [0, 1, 2]] = 5.0
+        t0[1, [5, 6, 7]] = 5.0
+        s0 = torch.randn(2, 8, requires_grad=True)
+        s1 = torch.randn(2, 16, requires_grad=True)
+        t1 = torch.randn(2, 16)
+
+        within, within_per, routed, routed_per = crit([s0, s1], [t0, t1], ptrs_before)
+        self.assertTrue(torch.isfinite(within).item())
+        self.assertTrue(torch.isfinite(routed).item())
+        self.assertEqual(routed_per[0].item(), 0.0)
+
+        # Verify routed loss gradients touch ONLY the exact mapped coarse-to-fine slots on s1
+        routed.backward()
+        self.assertIsNone(s0.grad)
+        expected_r0 = set(map_slots_between_banks(torch.tensor([0, 1, 2]), 4, 8, 12, 16).tolist())
+        expected_r1 = set(map_slots_between_banks(torch.tensor([5, 6, 7]), 4, 8, 12, 16).tolist())
+        nz0 = set(torch.nonzero(s1.grad[0].abs() > 0).squeeze(-1).tolist())
+        nz1 = set(torch.nonzero(s1.grad[1].abs() > 0).squeeze(-1).tolist())
+        self.assertEqual(nz0, expected_r0)
+        self.assertEqual(nz1, expected_r1)
+
+    def test_end_to_end_patch_memory_multicrop_step(self):
+        torch.manual_seed(0)
+        scales = [64, 128, 256, 384]
+        student_bb = models.vit_small(patch_size=16, masked_im_modeling=True, init_values=1e-5)
+        teacher_bb = models.vit_small(patch_size=16, masked_im_modeling=True, init_values=1e-5)
+        s_head = MatryoshkaProjectionHead(scales=scales, bottleneck_dim=32, hidden_dim=64)
+        t_head = MatryoshkaProjectionHead(scales=scales, bottleneck_dim=32, hidden_dim=64)
+        student = utils.MultiCropWrapper(student_bb, s_head)
+        teacher = utils.MultiCropWrapper(teacher_bb, t_head)
+        teacher.load_state_dict(student.state_dict())
+
+        # 2 global (224x224) + 1 local (96x96) for batch_size=2
+        images = [torch.randn(2, 3, 224, 224), torch.randn(2, 3, 224, 224), torch.randn(2, 3, 96, 96)]
+        gen = MaskingGenerator(input_size=(14, 14), use_block_masking=True, use_inverse_block=True, roll=True)
+        patch_masks = sample_batch_patch_masks(4, gen, mask_prob=0.5, mask_ratio_min=0.1, mask_ratio_max=0.3)
+        flat_mask = patch_masks.flatten(1)
+
+        s_cls, s_p_masked, _ = student(images, masks=patch_masks, patch_mask=flat_mask)
+        with torch.no_grad():
+            t_cls, t_p_masked, t_p_enq = teacher(
+                images[:2], patch_mask=flat_mask, enqueue_mode="attn_salient", patches_per_image=1
+            )
+
+        n_masked = int(flat_mask.sum().item())
+        self.assertEqual(len(s_cls), 4)
+        self.assertEqual(s_p_masked[0].shape, (n_masked, 32))
+        self.assertEqual(t_p_enq[0].shape, (2, 32))
+
+        p_banks = build_patch_memory_banks([8, 16, 32, 64], out_dim=32)
+        p_crit = PatchMemoryCriterion([8, 16, 32, 64], [4, 8, 16, 32], cross_mode="routed", routed_topk=[4, 4, 4])
+        ptrs = [int(b.queue_ptr.item()) for b in p_banks]
+        s_logits = [p_banks[i](s_p_masked[i], update=False) / 0.1 for i in range(4)]
+        t_logits = [p_banks[i](t_p_masked[i], update=False) / 0.07 for i in range(4)]
+        for i in range(4):
+            p_banks[i].update_queue(t_p_enq[i].detach())
+            self.assertEqual(int(p_banks[i].queue_ptr.item()), 2)
+
+        within, _, routed, _ = p_crit(s_logits, t_logits, ptrs)
+        total = within + 0.5 * routed + sum(c.mean() for c in s_cls) * 0.01
+        self.assertTrue(torch.isfinite(total).item())
+        total.backward()
+        self.assertIsNotNone(student.backbone.masked_embed.grad)
+        self.assertGreater(student.backbone.masked_embed.grad.abs().sum().item(), 0.0)
 
 
 if __name__ == "__main__":

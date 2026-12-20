@@ -153,7 +153,7 @@ class Block(nn.Module):
         else:
             self.gamma_1, self.gamma_2 = None, None
 
-    def forward(self, x, return_attention=False):
+    def forward(self, x, return_attention=False, return_x_and_attn=False):
         y, attn = self.attn(self.norm1(x))
         if return_attention:
             return attn
@@ -163,6 +163,8 @@ class Block(nn.Module):
         else:
             x = x + self.drop_path(self.gamma_1 * y)
             x = x + self.drop_path(self.gamma_2 * self.mlp(self.norm2(x)))
+        if return_x_and_attn:
+            return x, attn
         return x
 
 
@@ -318,16 +320,20 @@ class VisionTransformer(nn.Module):
 
         return self.pos_drop(x)
 
-    def forward(self, x, return_all_tokens=None, mask=None):
-        # mim
-        if self.masked_im_modeling:
-            assert mask is not None
+    def forward(self, x, return_all_tokens=None, mask=None, return_cls_attn=False):
+        # mim: apply mask only when explicitly provided (so local crops can run unmasked)
+        if self.masked_im_modeling and mask is not None:
             x = self.prepare_tokens(x, mask=mask)
         else:
             x = self.prepare_tokens(x)
 
-        for blk in self.blocks:
-            x = blk(x)
+        last_attn = None
+        last_idx = len(self.blocks) - 1
+        for i, blk in enumerate(self.blocks):
+            if return_cls_attn and i == last_idx:
+                x, last_attn = blk(x, return_x_and_attn=True)
+            else:
+                x = blk(x)
 
         x = self.norm(x)
         if self.fc_norm is not None:
@@ -337,10 +343,11 @@ class VisionTransformer(nn.Module):
         return_all_tokens = (
             self.return_all_tokens if return_all_tokens is None else return_all_tokens
         )
-        if return_all_tokens:
-            # print("Warning! Returning all tokens.")
-            return x
-        return x[:, 0]
+        out = x if return_all_tokens else x[:, 0]
+        if return_cls_attn:
+            cls_attn = last_attn[:, :, 0, 1:].mean(dim=1)  # (B, N_patches)
+            return out, cls_attn
+        return out
 
     def get_last_selfattention(self, x):
         x = self.prepare_tokens(x)

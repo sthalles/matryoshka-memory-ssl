@@ -23,6 +23,12 @@ from random_partition import RandomPartition
 from criterion import Criterion
 from cross_memory import CrossMemoryCriterion
 from franca_mrl import MRLDINOHead, MRLDINOLoss
+from masking import MaskingGenerator, sample_batch_patch_masks
+from patch_memory import (
+    PatchMemoryCriterion,
+    build_patch_memory_banks,
+    resolve_patch_memory_configs,
+)
 import models
 
 
@@ -312,6 +318,91 @@ def get_args_parser():
         type=int,
         help="Top-Scale prototype count for --ssl_objective franca_mrl (smaller Scales scale proportionally as out_dim * dim / d).",
     )
+    parser.add_argument(
+        "--layer_scale_init",
+        default=0.0,
+        type=float,
+        help="Optional LayerScale init value (e.g., 1e-5 for ViT-B/L stability; 0.0 disables).",
+    )
+    # Compact Multi-Scale Patch Memory (MIM) parameters
+    parser.add_argument(
+        "--patch_memory_weight",
+        default=0.0,
+        type=float,
+        help="Weight for Compact Multi-Scale Patch Memory loss (0.0 disables patch-level MIM).",
+    )
+    parser.add_argument(
+        "--patch_memory_sizes",
+        default=[1024, 2048, 4096, 8192],
+        nargs="+",
+        type=int,
+        help="Per-Scale FIFO Patch Memory Bank sizes K_patch (compact, e.g., <=8192).",
+    )
+    parser.add_argument(
+        "--patch_partition_sizes",
+        default=[256, 512, 1024, 2048],
+        nargs="+",
+        type=int,
+        help="Per-Scale stochastic Patch Memory Block sizes N_b_patch.",
+    )
+    parser.add_argument(
+        "--patch_enqueue_mode",
+        default="random",
+        choices=["random", "attn_salient"],
+        type=str,
+        help="How to curate patches per image for the compact Patch Memory Bank: 'random' or teacher '[CLS]' 'attn_salient'.",
+    )
+    parser.add_argument(
+        "--patch_enqueue_per_image",
+        default=1,
+        type=int,
+        help="Number of patches enqueued per image per step into each Patch Memory Bank.",
+    )
+    parser.add_argument(
+        "--patch_cross_memory_mode",
+        default="none",
+        choices=["none", "routed"],
+        type=str,
+        help="Cross-Scale patch memory interaction: 'none' (within-only) or 'routed' (Coarse-to-Fine Patch Memory Routing).",
+    )
+    parser.add_argument(
+        "--patch_routed_topk",
+        default=[256, 128, 64],
+        nargs="+",
+        type=int,
+        help="Per-transition coarse neighbor counts for --patch_cross_memory_mode routed.",
+    )
+    parser.add_argument(
+        "--patch_cross_memory_weight",
+        default=0.5,
+        type=float,
+        help="Relative weight of Coarse-to-Fine Patch Memory Routing inside the patch loss.",
+    )
+    parser.add_argument(
+        "--patch_cross_memory_warmup_epochs",
+        default=10,
+        type=int,
+        help="Linear warmup epochs for patch cross-memory routing weight.",
+    )
+    parser.add_argument(
+        "--patch_mask_prob",
+        default=0.5,
+        type=float,
+        help="Fraction of global crops masked with CyclicMask per batch.",
+    )
+    parser.add_argument(
+        "--patch_mask_ratio",
+        default=[0.1, 0.5],
+        nargs=2,
+        type=float,
+        help="Min/max fraction of patches masked per masked global crop.",
+    )
+    parser.add_argument(
+        "--separate_patch_head",
+        default=False,
+        type=utils.bool_flag,
+        help="Use a separate MatryoshkaProjectionHead for patches instead of sharing the [CLS] head.",
+    )
     # Multi-crop parameters
     parser.add_argument(
         "--global_crops_scale",
@@ -503,19 +594,23 @@ def train_matryoshka(args):
         embed_dim = student.num_features
     # if the network is a vision transformer (i.e. vit_tiny, vit_small, vit_base, vit_large)
     elif args.arch in models.__dict__.keys():
+        use_patch_memory = args.patch_memory_weight > 0 and args.ssl_objective == "memory_bank"
+        use_mim = args.use_masked_im_modeling or use_patch_memory
         student = models.__dict__[args.arch](
             patch_size=args.patch_size,
             drop_path_rate=args.drop_path_rate,
             return_all_tokens=False,
-            masked_im_modeling=args.use_masked_im_modeling,
+            masked_im_modeling=use_mim,
             use_mean_pooling=args.use_mean_pooling,
+            init_values=args.layer_scale_init,
         )
         teacher = models.__dict__[args.arch](
             patch_size=args.patch_size,
             drop_path_rate=0.0,
             return_all_tokens=False,
-            masked_im_modeling=False,
+            masked_im_modeling=use_mim,
             use_mean_pooling=args.use_mean_pooling,
+            init_values=args.layer_scale_init,
         )
         embed_dim = student.embed_dim
     # otherwise, we check if the architecture is in torchvision models
@@ -566,7 +661,28 @@ def train_matryoshka(args):
         flush=True,
     )
 
+    use_patch_memory = args.patch_memory_weight > 0 and args.ssl_objective == "memory_bank"
+    if use_patch_memory:
+        patch_enq_global = micro_global_batch_size * args.patch_enqueue_per_image
+        args.patch_memory_sizes, args.patch_partition_sizes = resolve_patch_memory_configs(
+            args.scales,
+            args.patch_memory_sizes,
+            args.patch_partition_sizes,
+            enqueue_global_batch=patch_enq_global,
+        )
+        print(
+            f"Patch Memory config: weight={args.patch_memory_weight}, "
+            f"patch_memory_sizes={args.patch_memory_sizes}, "
+            f"patch_partition_sizes={args.patch_partition_sizes}, "
+            f"enqueue_mode={args.patch_enqueue_mode}, enqueue_per_img={args.patch_enqueue_per_image}, "
+            f"cross_mode={args.patch_cross_memory_mode}, routed_topk={args.patch_routed_topk}, "
+            f"separate_patch_head={args.separate_patch_head}",
+            flush=True,
+        )
+
     # multi-crop wrapper handles forward with inputs of different resolutions
+    student_patch_head = None
+    teacher_patch_head = None
     if args.ssl_objective == "franca_mrl":
         student_head = MRLDINOHead(
             in_dim=embed_dim,
@@ -593,17 +709,30 @@ def train_matryoshka(args):
             use_bn=args.use_bn_in_head,
             bottleneck_dim=args.bottleneck_dim,
         )
+        if use_patch_memory and args.separate_patch_head:
+            student_patch_head = MatryoshkaProjectionHead(
+                scales=args.scales,
+                use_bn=args.use_bn_in_head,
+                bottleneck_dim=args.bottleneck_dim,
+            )
+            teacher_patch_head = MatryoshkaProjectionHead(
+                scales=args.scales,
+                use_bn=args.use_bn_in_head,
+                bottleneck_dim=args.bottleneck_dim,
+            )
 
     backbone_params = sum(p.numel() for p in student.parameters()) / 1e6
     head_params = sum(p.numel() for p in student_head.parameters()) / 1e6
+    if student_patch_head is not None:
+        head_params += sum(p.numel() for p in student_patch_head.parameters()) / 1e6
     print(
         f"Params (M) | objective={args.ssl_objective} | backbone={backbone_params:.2f}M | "
         f"head={head_params:.2f}M | total={backbone_params + head_params:.2f}M",
         flush=True,
     )
 
-    student = utils.MultiCropWrapper(student, student_head)
-    teacher = utils.MultiCropWrapper(teacher, teacher_head)
+    student = utils.MultiCropWrapper(student, student_head, patch_head=student_patch_head)
+    teacher = utils.MultiCropWrapper(teacher, teacher_head, patch_head=teacher_patch_head)
     print(f"{student}", flush=True)
     print(f"{teacher}", flush=True)
 
@@ -655,6 +784,27 @@ def train_matryoshka(args):
                 for mem_size in args.memory_sizes
             ]
         ).cuda()
+
+    patch_memory_criterion = None
+    patch_memory_banks = nn.ModuleList().cuda()
+    mask_generator = None
+    if use_patch_memory:
+        patch_memory_criterion = PatchMemoryCriterion(
+            memory_sizes=args.patch_memory_sizes,
+            partition_sizes=args.patch_partition_sizes,
+            cross_mode=args.patch_cross_memory_mode,
+            routed_topk=args.patch_routed_topk,
+        )
+        patch_memory_banks = build_patch_memory_banks(
+            args.patch_memory_sizes, out_dim=args.bottleneck_dim
+        ).cuda()
+        grid_size = 224 // args.patch_size
+        mask_generator = MaskingGenerator(
+            input_size=(grid_size, grid_size),
+            use_block_masking=True,
+            use_inverse_block=True,
+            roll=True,
+        )
 
     # ============ preparing optimizer ... ============
     params_groups = utils.get_params_groups(student)
@@ -721,6 +871,14 @@ def train_matryoshka(args):
         warmup_epochs=args.teacher_diffusion_warmup_epochs if args.teacher_diffusion_alpha > 0 else 0,
         start_warmup_value=0.0,
     )
+    patch_cross_weight_schedule = utils.cosine_scheduler(
+        base_value=args.patch_cross_memory_weight if (use_patch_memory and args.patch_cross_memory_mode != "none") else 0.0,
+        final_value=args.patch_cross_memory_weight if (use_patch_memory and args.patch_cross_memory_mode != "none") else 0.0,
+        epochs=args.epochs,
+        niter_per_ep=len(data_loader),
+        warmup_epochs=args.patch_cross_memory_warmup_epochs if (use_patch_memory and args.patch_cross_memory_mode != "none") else 0,
+        start_warmup_value=0.0,
+    )
     # momentum parameter is increased to 1. during training with a cosine schedule
     momentum_schedule = utils.cosine_scheduler(
         args.momentum_teacher, 1, args.epochs, len(data_loader)
@@ -729,14 +887,19 @@ def train_matryoshka(args):
 
     # ============ optionally resume training ... ============
     to_restore = {"epoch": 0}
-    utils.restart_from_checkpoint(
-        os.path.join(args.resume_from_dir, "checkpoint.pth"),
+    restore_kwargs = dict(
         run_variables=to_restore,
         student=student,
         teacher=teacher,
         memory_banks=memory_banks,
         optimizer=optimizer,
         fp16_scaler=fp16_scaler,
+    )
+    if use_patch_memory:
+        restore_kwargs["patch_memory_banks"] = patch_memory_banks
+    utils.restart_from_checkpoint(
+        os.path.join(args.resume_from_dir, "checkpoint.pth"),
+        **restore_kwargs,
     )
     start_epoch = to_restore["epoch"]
 
@@ -783,6 +946,14 @@ def train_matryoshka(args):
             "franca_mrl.py",
             os.path.join(summary_writer.log_dir, "franca_mrl.py"),
         )
+        shutil.copyfile(
+            "masking.py",
+            os.path.join(summary_writer.log_dir, "masking.py"),
+        )
+        shutil.copyfile(
+            "patch_memory.py",
+            os.path.join(summary_writer.log_dir, "patch_memory.py"),
+        )
         stats_file = open(
             os.path.join(summary_writer.log_dir, "stats.txt"), "a", buffering=1
         )
@@ -821,10 +992,14 @@ def train_matryoshka(args):
             ko_weight_schedule,
             cross_weight_schedule,
             diffusion_alpha_schedule,
+            patch_cross_weight_schedule,
             epoch,
             fp16_scaler,
             random_partitionings,
             memory_banks,
+            patch_memory_criterion,
+            patch_memory_banks,
+            mask_generator,
             summary_writer,
             args,
         )
@@ -838,6 +1013,8 @@ def train_matryoshka(args):
             "epoch": epoch + 1,
             "args": args,
         }
+        if use_patch_memory:
+            save_dict["patch_memory_banks"] = patch_memory_banks.state_dict()
         if fp16_scaler is not None:
             save_dict["fp16_scaler"] = fp16_scaler.state_dict()
         if summary_writer is not None:
@@ -886,10 +1063,14 @@ def train_one_epoch(
     ko_weight_schedule,
     cross_weight_schedule,
     diffusion_alpha_schedule,
+    patch_cross_weight_schedule,
     epoch,
     fp16_scaler,
     random_partitionings,
     memory_banks,
+    patch_memory_criterion,
+    patch_memory_banks,
+    mask_generator,
     summary_writer,
     args,
 ):
@@ -923,6 +1104,7 @@ def train_one_epoch(
         teacher_temp = teacher_temp_schedule[it]
         cross_weight = cross_weight_schedule[it]
         diffusion_alpha = diffusion_alpha_schedule[it]
+        patch_cross_weight = patch_cross_weight_schedule[it]
 
         learning_rates.update(lr)
 
@@ -937,6 +1119,21 @@ def train_one_epoch(
 
         is_log_step = summary_writer is not None and it % args.print_freq == 0
         scale_log_cache = []
+        use_patch_memory = patch_memory_criterion is not None
+
+        patch_masks = None
+        flat_patch_mask = None
+        if use_patch_memory:
+            n_global = images[0].shape[0] * 2
+            patch_masks = sample_batch_patch_masks(
+                batch_size=n_global,
+                mask_generator=mask_generator,
+                mask_prob=args.patch_mask_prob,
+                mask_ratio_min=args.patch_mask_ratio[0],
+                mask_ratio_max=args.patch_mask_ratio[1],
+                device=images[0].device,
+            )  # (2*B, H, W)
+            flat_patch_mask = patch_masks.flatten(1)  # (2*B, N_patches)
 
         sync_ctx = (
             contextlib.nullcontext()
@@ -945,10 +1142,30 @@ def train_one_epoch(
         )
         with sync_ctx:
             with torch.amp.autocast("cuda", enabled=fp16_scaler is not None, dtype=torch.float16):
-                student_embeddings = student(images)
-                teacher_embeddings = teacher(
-                    images[:2]
-                )  # only the 2 global views pass through the teacher
+                if use_patch_memory:
+                    student_embeddings, s_masked_patch_embs, _ = student(
+                        images, masks=patch_masks, patch_mask=flat_patch_mask
+                    )
+                    with torch.no_grad():
+                        teacher_embeddings, t_masked_patch_embs, t_enq_patch_embs = teacher(
+                            images[:2],
+                            patch_mask=flat_patch_mask,
+                            enqueue_mode=args.patch_enqueue_mode,
+                            patches_per_image=args.patch_enqueue_per_image,
+                        )
+                else:
+                    student_embeddings = student(images)
+                    teacher_embeddings = teacher(
+                        images[:2]
+                    )  # only the 2 global views pass through the teacher
+                    s_masked_patch_embs = None
+                    t_masked_patch_embs = None
+                    t_enq_patch_embs = None
+
+                patch_within_loss = images[0].new_tensor(0.0, dtype=torch.float32)
+                patch_routed_loss = images[0].new_tensor(0.0, dtype=torch.float32)
+                patch_within_per_scale = [patch_within_loss for _ in args.scales]
+                patch_routed_per_scale = [patch_routed_loss for _ in args.scales]
 
                 if args.ssl_objective == "franca_mrl":
                     ce, ce_per_scale = criterion_loss(
@@ -1030,7 +1247,37 @@ def train_one_epoch(
                         student_logits_per_scale, teacher_logits_per_scale, ptrs_before
                     )
 
-            loss = ce + cross_weight * cross_loss + args.koleo_loss_weight * ko
+                    # Compact Multi-Scale Patch Memory Loss (Within + optional Coarse-to-Fine Patch Routing)
+                    if use_patch_memory:
+                        s_patch_logits_list = []
+                        t_patch_logits_list = []
+                        patch_ptrs_before = []
+                        for s_idx in range(len(args.scales)):
+                            pbank = patch_memory_banks[s_idx]
+                            patch_ptrs_before.append(int(pbank.queue_ptr.item()))
+                            s_p_logits = pbank(s_masked_patch_embs[s_idx], update=False) / args.student_temp
+                            t_p_logits = pbank(t_masked_patch_embs[s_idx], update=False) / teacher_temp
+                            # Enqueue curated teacher patches in exact cross-Scale FIFO lockstep
+                            pbank.update_queue(t_enq_patch_embs[s_idx].detach())
+                            s_patch_logits_list.append(s_p_logits)
+                            t_patch_logits_list.append(t_p_logits)
+
+                        (
+                            patch_within_loss,
+                            patch_within_per_scale,
+                            patch_routed_loss,
+                            patch_routed_per_scale,
+                        ) = patch_memory_criterion(
+                            s_patch_logits_list, t_patch_logits_list, patch_ptrs_before
+                        )
+
+            patch_total = patch_within_loss + patch_cross_weight * patch_routed_loss
+            loss = (
+                ce
+                + cross_weight * cross_loss
+                + args.patch_memory_weight * patch_total
+                + args.koleo_loss_weight * ko
+            )
             scaled_loss = loss / float(grad_accum)
 
             if fp16_scaler is None:
@@ -1080,6 +1327,10 @@ def train_one_epoch(
                 summary_writer.add_scalar("loss/koleo", ko.item(), it)
                 summary_writer.add_scalar("loss/ce", ce.item(), it)
                 summary_writer.add_scalar("loss/cross_memory", cross_loss.item(), it)
+                if use_patch_memory:
+                    summary_writer.add_scalar("loss/patch_within", patch_within_loss.item(), it)
+                    summary_writer.add_scalar("loss/patch_routed", patch_routed_loss.item(), it)
+                    summary_writer.add_scalar("metric/patch_cross_weight", patch_cross_weight, it)
 
                 for s_idx, (scale, s_blocks, t_blocks, ce_s) in enumerate(scale_log_cache):
                     summary_writer.add_scalar(f"loss/ce/scale_{scale}", ce_s.item(), it)
@@ -1088,6 +1339,17 @@ def train_one_epoch(
                         cross_per_scale[s_idx].detach().item(),
                         it,
                     )
+                    if use_patch_memory:
+                        summary_writer.add_scalar(
+                            f"loss/patch_within/scale_{scale}",
+                            patch_within_per_scale[s_idx].detach().item(),
+                            it,
+                        )
+                        summary_writer.add_scalar(
+                            f"loss/patch_routed/scale_{scale}",
+                            patch_routed_per_scale[s_idx].detach().item(),
+                            it,
+                        )
                     if s_blocks is not None and t_blocks is not None:
                         acc1, acc5 = accuracy(
                             s_blocks[0][0],

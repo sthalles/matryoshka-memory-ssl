@@ -602,14 +602,22 @@ class MultiCropWrapper(nn.Module):
     concatenated features.
     """
 
-    def __init__(self, backbone, head):
+    def __init__(self, backbone, head, patch_head=None):
         super(MultiCropWrapper, self).__init__()
         # disable layers dedicated to ImageNet labels classification
         backbone.fc, backbone.head = nn.Identity(), nn.Identity()
         self.backbone = backbone
         self.head = head
+        self.patch_head = patch_head
 
-    def forward(self, x):
+    def forward(
+        self,
+        x,
+        masks=None,
+        patch_mask=None,
+        enqueue_mode=None,
+        patches_per_image=1,
+    ):
         # convert to list
         if not isinstance(x, list):
             x = [x]
@@ -617,18 +625,70 @@ class MultiCropWrapper(nn.Module):
             torch.tensor([inp.shape[-1] for inp in x]),
             return_counts=True,
         )[1], 0)
-        start_idx, output = 0, torch.empty(0).to(x[0].device)
-        for end_idx in idx_crops:
-            _out = self.backbone(torch.cat(x[start_idx: end_idx]))
-            # The output is a tuple with XCiT model. See:
-            # https://github.com/facebookresearch/xcit/blob/master/xcit.py#L404-L405
+
+        if masks is None and patch_mask is None and enqueue_mode is None:
+            start_idx, output = 0, torch.empty(0).to(x[0].device)
+            for end_idx in idx_crops:
+                _out = self.backbone(torch.cat(x[start_idx: end_idx]))
+                if isinstance(_out, tuple):
+                    _out = _out[0]
+                output = torch.cat((output, _out))
+                start_idx = end_idx
+            return self.head(output)
+
+        # Patch-memory mode: first crop group is global views (returns all tokens)
+        first_end = int(idx_crops[0].item())
+        global_in = torch.cat(x[:first_end], dim=0)
+        want_attn = enqueue_mode == "attn_salient"
+        if want_attn:
+            global_tokens, cls_attn = self.backbone(
+                global_in, return_all_tokens=True, mask=masks, return_cls_attn=True
+            )
+        else:
+            global_tokens = self.backbone(
+                global_in, return_all_tokens=True, mask=masks
+            )
+            cls_attn = None
+
+        cls_parts = [global_tokens[:, 0]]
+        start_idx = first_end
+        for end_idx in idx_crops[1:]:
+            end_i = int(end_idx.item())
+            _out = self.backbone(torch.cat(x[start_idx:end_i], dim=0), return_all_tokens=False)
             if isinstance(_out, tuple):
                 _out = _out[0]
-            # accumulate outputs
-            output = torch.cat((output, _out))
-            start_idx = end_idx
-        # Run the head forward on the concatenated features.
-        return self.head(output)
+            cls_parts.append(_out)
+            start_idx = end_i
+
+        cls_embs = self.head(torch.cat(cls_parts, dim=0))
+        p_head = self.patch_head if self.patch_head is not None else self.head
+        global_patches = global_tokens[:, 1:]  # (2*B, N_patches, D)
+
+        masked_patch_embs = None
+        if patch_mask is not None:
+            masked_raw = global_patches[patch_mask]  # (M, D)
+            masked_patch_embs = p_head(masked_raw)
+
+        enq_patch_embs = None
+        if enqueue_mode is not None:
+            from patch_memory import select_patch_indices_for_enqueue
+            # Enqueue from the second global view (matches MemoryBank's 2nd-view convention)
+            bsz = global_patches.shape[0] // 2
+            view2_patches = global_patches[bsz:]  # (B, N_patches, D)
+            view2_attn = cls_attn[bsz:] if cls_attn is not None else None
+            enq_idx = select_patch_indices_for_enqueue(
+                batch_size=bsz,
+                num_patches=view2_patches.shape[1],
+                patches_per_image=patches_per_image,
+                mode=enqueue_mode,
+                cls_attn=view2_attn,
+                device=view2_patches.device,
+            )  # (B, P_enq)
+            enq_idx_exp = enq_idx.unsqueeze(-1).expand(-1, -1, view2_patches.shape[-1])
+            enq_raw = torch.gather(view2_patches, dim=1, index=enq_idx_exp).reshape(-1, view2_patches.shape[-1])
+            enq_patch_embs = p_head(enq_raw)
+
+        return cls_embs, masked_patch_embs, enq_patch_embs
 
 
 def get_params_groups(model):
