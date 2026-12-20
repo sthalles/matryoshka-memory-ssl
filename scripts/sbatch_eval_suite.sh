@@ -50,7 +50,7 @@ IN_R_PATH="/fp/projects01/ec35/data/imagenet-r"
 cd "${REPO_DIR}"
 mkdir -p "${OUT_DIR}"
 
-echo "=== [1/3] Multi-Scale Extreme-Low-Dim k-NN (${ARCH}) ==="
+echo "=== [1/4] Multi-Scale Extreme-Low-Dim k-NN (${ARCH}) ==="
 torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_knn.py \
   --arch "${ARCH}" \
   --patch_size 16 \
@@ -63,7 +63,7 @@ torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eva
   --nb_knn 10 20 100 200 \
   --output_file "${OUT_DIR}/knn_lowdim_eval.txt"
 
-echo "=== [2/3] Multi-Scale & 2-Stage Coarse-to-Fine Retrieval (ROxford5k / RParis6k) ==="
+echo "=== [2/4] Multi-Scale & 2-Stage Coarse-to-Fine Retrieval (ROxford5k / RParis6k) ==="
 python eval_retrieval.py \
   --pretrained_weights "${CKPT_PATH}" \
   --checkpoint_key "${CKPT_KEY}" \
@@ -79,7 +79,7 @@ python eval_retrieval.py \
   --num_workers 4 \
   --output_dir "${OUT_DIR}"
 
-echo "=== [3/3] Layer-Wise Token Norms, Val Geometry, and OOD Robustness ==="
+echo "=== [3/4] Layer-Wise Token Norms, Val Geometry, and OOD Robustness ==="
 OOD_ARGS=(
   --pretrained_weights "${CKPT_PATH}"
   --checkpoint_key "${CKPT_KEY}"
@@ -98,5 +98,15 @@ if [[ -n "${LINEAR_CKPT}" ]]; then
   OOD_ARGS+=(--linear_checkpoint "${LINEAR_CKPT}")
 fi
 python eval_ood_and_norms.py "${OOD_ARGS[@]}"
+
+echo "=== [4/4] Multi-Scale Dense VOS (DAVIS 2017) ==="
+python eval_davis.py \
+  --pretrained_weights "${CKPT_PATH}" \
+  --checkpoint_key "${CKPT_KEY}" \
+  --arch "${ARCH}" \
+  --patch_size 16 \
+  --scales "${NORM_SCALES[@]}" \
+  --data_path "/fp/projects01/ec35/data/davis2017/DAVIS" \
+  --output_dir "${OUT_DIR}"
 
 echo "=== Eval suite completed cleanly: ${OUT_DIR} ==="

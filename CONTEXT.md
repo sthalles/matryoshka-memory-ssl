@@ -43,3 +43,19 @@ _Avoid_: Local loss, intra-scale loss
 **Cross-Memory Loss**:
 Cross-view cross-entropy aligning student and teacher distributions across different Scales over Aligned Memory Blocks.
 _Avoid_: Inter-scale loss, distillation loss
+
+**Patch Memory Bank**:
+A compact per-Scale FIFO queue (`K_patch <= 8192`) storing curated patch-level Embeddings from teacher global views, aligned across Scales by enqueueing identical `(image, patch_idx)` pairs in lockstep.
+_Avoid_: Patch codebook, patch buffer
+
+**Attention-Salient Enqueue**:
+Selecting teacher patches for Patch Memory Bank insertion by sampling from the top teacher `[CLS]`-attention patches per image rather than uniformly at random, curating a foreground object-part dictionary inside compact memory.
+_Avoid_: Salient sampling, foreground filtering
+
+**Patch Routing**:
+Applying Coarse-to-Fine Memory Routing at the patch level: using each masked token's coarse Scale-$l$ teacher patch logits over its Patch Memory Bank to retrieve top-$R$ part neighbors and map those exact FIFO slots into Scale-$(l+1)$'s Patch Memory Bank.
+_Avoid_: Patch zoom, dense hard negatives
+
+**CyclicMask**:
+Inverted block masking with random 2D circular shifts (adapted from Franca) applied to student global crops so masked patch prediction has coherent visible context without spatial-location bias.
+_Avoid_: Circular mask, rolled mask

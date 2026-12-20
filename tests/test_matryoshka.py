@@ -15,6 +15,11 @@ from cross_memory import (
     map_slots_between_banks,
     recency_aligned_slot_ids,
 )
+from eval_davis import (
+    compute_video_mean_jaccard,
+    label_propagation_from_reps,
+    restrict_neighborhood,
+)
 from eval_knn import evaluate_scales_knn
 from eval_linear import MatryoshkaLinearProbes
 from eval_ood_and_norms import (
@@ -709,6 +714,30 @@ class TestMatryoshka(unittest.TestCase):
         total.backward()
         self.assertIsNotNone(student.backbone.masked_embed.grad)
         self.assertGreater(student.backbone.masked_embed.grad.abs().sum().item(), 0.0)
+
+    def test_davis_label_propagation_and_jaccard(self):
+        # Identical patch Representations across frames must propagate segmentation perfectly
+        h, w, dim = 4, 4, 16
+        torch.manual_seed(0)
+        reps = nn.functional.normalize(torch.randn(h * w, dim), dim=-1)
+        seg = torch.zeros(1, 2, h, w)
+        seg[0, 0] = 1.0
+        seg[0, 0, 1:3, 1:3] = 0.0
+        seg[0, 1, 1:3, 1:3] = 1.0
+
+        nb = restrict_neighborhood(h, w, size_mask_neighborhood=1, device=torch.device("cpu"))
+        self.assertEqual(tuple(nb.shape), (1, h * w, h * w))
+        prop = label_propagation_from_reps(
+            reps, [reps.T], [seg], h=h, w=w, topk=1, temperature=0.1, mask_neighborhood=nb
+        )
+        self.assertTrue(torch.equal(prop.argmax(dim=1), seg.argmax(dim=1)))
+
+        gt = [np.zeros((8, 8), dtype=np.uint8) for _ in range(4)]
+        for g in gt:
+            g[2:6, 2:6] = 1
+        scores = compute_video_mean_jaccard(gt, gt, num_objects=1)
+        self.assertEqual(len(scores), 1)
+        self.assertAlmostEqual(scores[0], 1.0, places=5)
 
 
 if __name__ == "__main__":
