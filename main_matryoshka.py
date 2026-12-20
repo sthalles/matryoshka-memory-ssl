@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -152,6 +153,12 @@ def get_args_parser():
         default=256,
         type=int,
         help="Per-GPU batch-size : number of distinct images loaded on one GPU.",
+    )
+    parser.add_argument(
+        "--gradient_accumulation",
+        default=1,
+        type=int,
+        help="Number of microbatches accumulated before each optimizer & EMA step (effective global batch size = batch_size_per_gpu * world_size * gradient_accumulation).",
     )
     parser.add_argument(
         "--epochs", default=100, type=int, help="Number of epochs of training."
@@ -519,7 +526,10 @@ def train_matryoshka(args):
     else:
         print(f"Unknow architecture: {args.arch}")
 
-    global_batch_size = args.batch_size_per_gpu * utils.get_world_size()
+    if args.gradient_accumulation < 1:
+        raise ValueError(f"--gradient_accumulation must be >= 1, got {args.gradient_accumulation}")
+    micro_global_batch_size = args.batch_size_per_gpu * utils.get_world_size()
+    global_batch_size = micro_global_batch_size * args.gradient_accumulation
     if args.ssl_objective == "franca_mrl":
         scales = list(args.scales)
         if not scales or any(s <= 0 or s > embed_dim for s in scales) or scales != sorted(set(scales)):
@@ -548,7 +558,8 @@ def train_matryoshka(args):
             args.teacher_diffusion_ks = [0] * len(args.scales)
     print(
         f"Matryoshka config: scales={args.scales}, memory_sizes={args.memory_sizes}, "
-        f"partition_sizes={args.partition_sizes}, global_batch_size={global_batch_size}, "
+        f"partition_sizes={args.partition_sizes}, micro_global_batch_size={micro_global_batch_size}, "
+        f"gradient_accumulation={args.gradient_accumulation}, global_batch_size={global_batch_size}, "
         f"cross_memory_mode={args.cross_memory_mode}, routed_topk={args.routed_topk}, "
         f"teacher_diffusion_alpha={args.teacher_diffusion_alpha}, "
         f"teacher_diffusion_ks={args.teacher_diffusion_ks}",
@@ -665,8 +676,7 @@ def train_matryoshka(args):
 
     # ============ init schedulers ... ============
     lr_schedule = utils.cosine_scheduler(
-        args.lr * (args.batch_size_per_gpu * utils.get_world_size()
-                   ) / 256.0,  # linear scaling rule
+        args.lr * global_batch_size / 256.0,  # linear scaling rule on effective global batch size
         args.min_lr,
         args.epochs,
         len(data_loader),
@@ -895,11 +905,18 @@ def train_one_epoch(
         prefix="Epoch: [{}]".format(epoch),
     )
 
+    grad_accum = args.gradient_accumulation
+    usable_iters = (len(data_loader) // grad_accum) * grad_accum
+    optimizer.zero_grad()
+
     end = time.time()
     for i, (images, _) in enumerate(data_loader):
+        if i >= usable_iters:
+            break
         # measure data loading time
         data_time.update(time.time() - end)
         it = len(data_loader) * epoch + i  # global training iteration
+        is_accum_step = ((i + 1) % grad_accum == 0)
 
         lr = lr_schedule[it]
         m = momentum_schedule[it]
@@ -921,118 +938,128 @@ def train_one_epoch(
         is_log_step = summary_writer is not None and it % args.print_freq == 0
         scale_log_cache = []
 
-        with torch.amp.autocast("cuda", enabled=fp16_scaler is not None, dtype=torch.float16):
-            student_embeddings = student(images)
-            teacher_embeddings = teacher(
-                images[:2]
-            )  # only the 2 global views pass through the teacher
+        sync_ctx = (
+            contextlib.nullcontext()
+            if (is_accum_step or not hasattr(student, "no_sync"))
+            else student.no_sync()
+        )
+        with sync_ctx:
+            with torch.amp.autocast("cuda", enabled=fp16_scaler is not None, dtype=torch.float16):
+                student_embeddings = student(images)
+                teacher_embeddings = teacher(
+                    images[:2]
+                )  # only the 2 global views pass through the teacher
 
-            if args.ssl_objective == "franca_mrl":
-                ce, ce_per_scale = criterion_loss(
-                    student_embeddings,
-                    teacher_embeddings,
-                    teacher_temp=teacher_temp,
-                    n_student_crops=args.ncrops,
-                    n_teacher_crops=2,
-                )
-                ko = ce.new_tensor(0.0)
-                cross_loss = ce.new_tensor(0.0)
-                cross_per_scale = [ce.new_tensor(0.0) for _ in args.scales]
-                if is_log_step:
-                    for scale, ce_s in zip(args.scales, ce_per_scale):
-                        scale_log_cache.append((scale, None, None, ce_s.detach()))
-            else:
-                ce_per_scale = []
-                ko_per_scale = []
-                student_logits_per_scale = []
-                teacher_logits_per_scale = []
-                ptrs_before = []
-
-                for s_idx, scale in enumerate(args.scales):
-                    s_emb = student_embeddings[s_idx]
-                    t_emb = teacher_embeddings[s_idx]
-
-                    # koleo loss must come before random partition
-                    if args.koleo_loss_weight > 0:
-                        ko_s = 0.0
-                        for p in s_emb.chunk(args.ncrops)[:2]:
-                            ko_s += koleo_loss(p)
-                        ko_s /= 2
-                    else:
-                        ko_s = s_emb.new_tensor(0.0)
-                    ko_per_scale.append(ko_s)
-
-                    # Capture FIFO pointer before enqueue so Aligned Memory Blocks
-                    # reference the exact same historical images across Scales.
-                    ptrs_before.append(int(memory_banks[s_idx].queue_ptr.item()))
-
-                    s_logits = memory_banks[s_idx](s_emb)
-                    t_logits = memory_banks[s_idx].diffuse_and_forward(
-                        t_emb,
-                        alpha=diffusion_alpha,
-                        topk=args.teacher_diffusion_ks[s_idx],
-                        temp=args.teacher_diffusion_temp,
-                        update=True,
+                if args.ssl_objective == "franca_mrl":
+                    ce, ce_per_scale = criterion_loss(
+                        student_embeddings,
+                        teacher_embeddings,
+                        teacher_temp=teacher_temp,
+                        n_student_crops=args.ncrops,
+                        n_teacher_crops=2,
                     )
-
-                    s_logits = s_logits / args.student_temp
-                    t_logits = t_logits / teacher_temp
-
-                    student_logits_per_scale.append(s_logits)
-                    teacher_logits_per_scale.append(t_logits)
-
-                    # Within-Memory Loss: independent stochastic Memory Blocks per Scale
-                    s_blocks, t_blocks = random_partitionings[s_idx](
-                        s_logits, t_logits, args.partition_sizes[s_idx]
-                    )
-
-                    ce_s = criterion_loss(s_blocks, t_blocks)
-                    ce_per_scale.append(ce_s)
-
+                    ko = ce.new_tensor(0.0)
+                    cross_loss = ce.new_tensor(0.0)
+                    cross_per_scale = [ce.new_tensor(0.0) for _ in args.scales]
                     if is_log_step:
-                        scale_log_cache.append(
-                            (
-                                scale,
-                                [b.detach() for b in s_blocks],
-                                [b.detach() for b in t_blocks],
-                                ce_s.detach(),
-                            )
+                        for scale, ce_s in zip(args.scales, ce_per_scale):
+                            scale_log_cache.append((scale, None, None, ce_s.detach()))
+                else:
+                    ce_per_scale = []
+                    ko_per_scale = []
+                    student_logits_per_scale = []
+                    teacher_logits_per_scale = []
+                    ptrs_before = []
+
+                    for s_idx, scale in enumerate(args.scales):
+                        s_emb = student_embeddings[s_idx]
+                        t_emb = teacher_embeddings[s_idx]
+
+                        # koleo loss must come before random partition
+                        if args.koleo_loss_weight > 0:
+                            ko_s = 0.0
+                            for p in s_emb.chunk(args.ncrops)[:2]:
+                                ko_s += koleo_loss(p)
+                            ko_s /= 2
+                        else:
+                            ko_s = s_emb.new_tensor(0.0)
+                        ko_per_scale.append(ko_s)
+
+                        # Capture FIFO pointer before enqueue so Aligned Memory Blocks
+                        # reference the exact same historical images across Scales.
+                        ptrs_before.append(int(memory_banks[s_idx].queue_ptr.item()))
+
+                        s_logits = memory_banks[s_idx](s_emb)
+                        t_logits = memory_banks[s_idx].diffuse_and_forward(
+                            t_emb,
+                            alpha=diffusion_alpha,
+                            topk=args.teacher_diffusion_ks[s_idx],
+                            temp=args.teacher_diffusion_temp,
+                            update=True,
                         )
 
-                ce = sum(ce_per_scale) / len(ce_per_scale)
-                ko = sum(ko_per_scale) / len(ko_per_scale)
+                        s_logits = s_logits / args.student_temp
+                        t_logits = t_logits / teacher_temp
 
-                # Cross-Memory Loss over FIFO-recency Aligned Memory Blocks
-                cross_loss, cross_per_scale = cross_memory_criterion(
-                    student_logits_per_scale, teacher_logits_per_scale, ptrs_before
-                )
+                        student_logits_per_scale.append(s_logits)
+                        teacher_logits_per_scale.append(t_logits)
 
-        loss = ce + cross_weight * cross_loss + args.koleo_loss_weight * ko
+                        # Within-Memory Loss: independent stochastic Memory Blocks per Scale
+                        s_blocks, t_blocks = random_partitionings[s_idx](
+                            s_logits, t_logits, args.partition_sizes[s_idx]
+                        )
 
-        optimizer.zero_grad()
+                        ce_s = criterion_loss(s_blocks, t_blocks)
+                        ce_per_scale.append(ce_s)
 
-        # clip gradients & step
-        if fp16_scaler is None:
-            loss.backward()
-            if args.clip_grad:
-                utils.clip_gradients(student, args.clip_grad)
-            optimizer.step()
-        else:
-            fp16_scaler.scale(loss).backward()
-            if args.clip_grad:
-                fp16_scaler.unscale_(
-                    optimizer
-                )  # unscale the gradients of optimizer's assigned params in-place
-                utils.clip_gradients(student, args.clip_grad)
-            fp16_scaler.step(optimizer)
-            fp16_scaler.update()
+                        if is_log_step:
+                            scale_log_cache.append(
+                                (
+                                    scale,
+                                    [b.detach() for b in s_blocks],
+                                    [b.detach() for b in t_blocks],
+                                    ce_s.detach(),
+                                )
+                            )
 
-        # EMA update for the teacher
-        with torch.no_grad():
-            for param_q, param_k in zip(
-                student.module.parameters(), teacher_without_ddp.parameters()
-            ):
-                param_k.data.mul_(m).add_((1 - m) * param_q.detach().data)
+                    ce = sum(ce_per_scale) / len(ce_per_scale)
+                    ko = sum(ko_per_scale) / len(ko_per_scale)
+
+                    # Cross-Memory Loss over FIFO-recency Aligned Memory Blocks
+                    cross_loss, cross_per_scale = cross_memory_criterion(
+                        student_logits_per_scale, teacher_logits_per_scale, ptrs_before
+                    )
+
+            loss = ce + cross_weight * cross_loss + args.koleo_loss_weight * ko
+            scaled_loss = loss / float(grad_accum)
+
+            if fp16_scaler is None:
+                scaled_loss.backward()
+            else:
+                fp16_scaler.scale(scaled_loss).backward()
+
+        # clip gradients, step optimizer & update EMA teacher on accumulation boundary
+        if is_accum_step:
+            if fp16_scaler is None:
+                if args.clip_grad:
+                    utils.clip_gradients(student, args.clip_grad)
+                optimizer.step()
+            else:
+                if args.clip_grad:
+                    fp16_scaler.unscale_(
+                        optimizer
+                    )  # unscale the gradients of optimizer's assigned params in-place
+                    utils.clip_gradients(student, args.clip_grad)
+                fp16_scaler.step(optimizer)
+                fp16_scaler.update()
+            optimizer.zero_grad()
+
+            # EMA update for the teacher
+            with torch.no_grad():
+                for param_q, param_k in zip(
+                    student.module.parameters(), teacher_without_ddp.parameters()
+                ):
+                    param_k.data.mul_(m).add_((1 - m) * param_q.detach().data)
 
         if not math.isfinite(loss.item()):
             print("Loss is {}, stopping training".format(loss.item()), force=True)

@@ -564,7 +564,7 @@ class TestMatryoshka(unittest.TestCase):
             [4096, 8192, 16384, 32768, 65536],
             [1024, 2048, 4096, 8192, 16384],
             embed_dim=768,
-            global_batch_size=512,
+            global_batch_size=1024,
         )
         self.assertEqual(scales, [48, 96, 192, 384, 768])
         crit = CrossMemoryCriterion(

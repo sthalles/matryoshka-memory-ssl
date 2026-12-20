@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Base 4x A100 80GB multi-crop launcher for Matryoshka SSL (ViT-B/16, 100 epochs, 2G+10L).
 # Matches Franca's exact 5-level nesting [d/16, d/8, d/4, d/2, d] = [48, 96, 192, 384, 768],
-# with Memory Bank sizes [4096, 8192, 16384, 32768, 65536] and global_bs = 512 (128/gpu * 4).
-# Peak LR = 3.75e-4 * (512 / 256) = 7.5e-4 (matching MaSSL & Franca ViT-B schedules).
+# with Memory Bank sizes [4096, 8192, 16384, 32768, 65536] and global_bs = 1024
+# (batch_size_per_gpu=128 * 4 GPUs * gradient_accumulation=2).
+# Peak LR = 1.875e-4 * (1024 / 256) = 7.5e-4 (matching MaSSL & Franca ViT-B schedules).
 #
 # Usage:
 #   ./scripts/train_vitb_100ep_multicrop.sh /path/to/imagenet/train [extra main_matryoshka.py flags...]
@@ -24,13 +25,14 @@ torchrun --nproc_per_node="${NPROC}" --master_port="${MASTER_PORT:-29500}" main_
   --partition_sizes 1024 2048 4096 8192 16384 \
   --bottleneck_dim 256 \
   --batch_size_per_gpu 128 \
+  --gradient_accumulation 2 \
   --num_workers 10 \
   --local_crops_number 10 \
   --global_crops_scale 0.32 1.0 \
   --local_crops_scale 0.05 0.32 \
   --epochs 100 \
   --optimizer adamw \
-  --lr 3.75e-4 \
+  --lr 1.875e-4 \
   --min_lr 2e-6 \
   --warmup_epochs 10 \
   --weight_decay 0.04 \
