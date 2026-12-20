@@ -127,26 +127,26 @@ def evaluate_rankings(ranks, gnd_raw, kappas=(1, 5, 10)):
 # Multi-Scale & Two-Stage Coarse-to-Fine Ranking
 # ---------------------------------------------------------------------------
 
-def slice_and_normalize(feats, scale):
-    """Slice first `scale` coordinates and L2-normalize row-wise in fp32."""
-    sub = feats[:, :scale].float()
+def slice_and_normalize(reps, scale):
+    """Slice first `scale` Representation coordinates and L2-normalize row-wise in fp32."""
+    sub = reps[:, :scale].float()
     return torch.nn.functional.normalize(sub, dim=-1, p=2)
 
 
-def rank_single_scale(query_feats, db_feats, scale):
+def rank_single_scale(query_reps, db_reps, scale):
     """Compute full exact cosine-similarity ranking at a single Matryoshka Scale."""
-    q = slice_and_normalize(query_feats, scale)
-    d = slice_and_normalize(db_feats, scale)
+    q = slice_and_normalize(query_reps, scale)
+    d = slice_and_normalize(db_reps, scale)
     sim = d @ q.T  # (N_db, N_q)
     return torch.argsort(sim, dim=0, descending=True).cpu().numpy()
 
 
-def rank_two_stage(query_feats, db_feats, coarse_scale, fine_scale, shortlist_size):
+def rank_two_stage(query_reps, db_reps, coarse_scale, fine_scale, shortlist_size):
     """Two-stage coarse-to-fine retrieval: shortlist with coarse_scale, rerank top-M with fine_scale.
 
     Args:
-        query_feats: (N_q, D) raw Representations.
-        db_feats: (N_db, D) raw Representations.
+        query_reps: (N_q, D) raw Representations.
+        db_reps: (N_db, D) raw Representations.
         coarse_scale: compressed Scale used for initial full-database search.
         fine_scale: higher Scale used only to rerank the top-M shortlist.
         shortlist_size: number of candidates M reranked per query.
@@ -154,16 +154,16 @@ def rank_two_stage(query_feats, db_feats, coarse_scale, fine_scale, shortlist_si
         np.ndarray of shape (N_db, N_q) with reranked top-M followed by the
         remaining coarse-ordered candidates.
     """
-    n_db, n_q = db_feats.shape[0], query_feats.shape[0]
+    n_db, n_q = db_reps.shape[0], query_reps.shape[0]
     m = min(int(shortlist_size), n_db)
 
-    q_coarse = slice_and_normalize(query_feats, coarse_scale)
-    d_coarse = slice_and_normalize(db_feats, coarse_scale)
+    q_coarse = slice_and_normalize(query_reps, coarse_scale)
+    d_coarse = slice_and_normalize(db_reps, coarse_scale)
     sim_coarse = d_coarse @ q_coarse.T  # (N_db, N_q)
     ranks = torch.argsort(sim_coarse, dim=0, descending=True)  # (N_db, N_q)
 
-    q_fine = slice_and_normalize(query_feats, fine_scale)
-    d_fine = slice_and_normalize(db_feats, fine_scale)
+    q_fine = slice_and_normalize(query_reps, fine_scale)
+    d_fine = slice_and_normalize(db_reps, fine_scale)
 
     reranked = ranks.clone()
     for qi in range(n_q):
@@ -177,7 +177,7 @@ def rank_two_stage(query_feats, db_feats, coarse_scale, fine_scale, shortlist_si
 
 
 # ---------------------------------------------------------------------------
-# Dataset & Feature Extraction
+# Dataset & Representation Extraction
 # ---------------------------------------------------------------------------
 
 class RevisitOpDataset(Dataset):
@@ -239,8 +239,9 @@ def extract_dataset_representations(model, dataset, device, multiscale=False, nu
             if sc == 1.0:
                 inp = img
             else:
-                h = max(model.patch_embed.patch_size, int(round(img.shape[-2] * sc)))
-                w = max(model.patch_embed.patch_size, int(round(img.shape[-1] * sc)))
+                ps = model.patch_embed.patch_size
+                h = max(ps, (int(round(img.shape[-2] * sc)) // ps) * ps)
+                w = max(ps, (int(round(img.shape[-1] * sc)) // ps) * ps)
                 inp = torch.nn.functional.interpolate(img, size=(h, w), mode="bicubic", align_corners=False)
             out = model(inp).float()
             vec = out if vec is None else (vec + out)

@@ -515,8 +515,10 @@ class TestMatryoshka(unittest.TestCase):
             ds = TarWnidDataset(tar_path, wnid_map)
             self.assertEqual(len(ds), 2)
             self.assertEqual(ds.valid_in1k_indices, [10, 42])
+            self.assertIsInstance(ds.samples[0][0], tarfile.TarInfo)
             img0, lbl0 = ds[0]
             img1, lbl1 = ds[1]
+            ds.close()
             self.assertEqual(img0.size, (16, 16))
             self.assertEqual((lbl0, lbl1), (10, 42))
 
@@ -545,6 +547,9 @@ class TestMatryoshka(unittest.TestCase):
             nesting_list=scales,
         )
         self.assertEqual(head.prototype_counts, [16, 32, 64, 128, 256])
+        # Verify trunc_normal_(std=0.02) initialized weight_norm's actual original1 parameter
+        orig1_std = head.last_layers[-1].parametrizations.weight.original1.std().item()
+        self.assertLess(orig1_std, 0.03)
 
         x_s = torch.randn(12, 768, requires_grad=True)  # 3 crops * bs=4
         x_t = torch.randn(8, 768)  # 2 global crops * bs=4
@@ -664,8 +669,8 @@ class TestMatryoshka(unittest.TestCase):
     def test_end_to_end_patch_memory_multicrop_step(self):
         torch.manual_seed(0)
         scales = [64, 128, 256, 384]
-        student_bb = models.vit_small(patch_size=16, masked_im_modeling=True, init_values=1e-5)
-        teacher_bb = models.vit_small(patch_size=16, masked_im_modeling=True, init_values=1e-5)
+        student_bb = models.vit_small(patch_size=16, masked_im_modeling=True)
+        teacher_bb = models.vit_small(patch_size=16, masked_im_modeling=True)
         s_head = MatryoshkaProjectionHead(scales=scales, bottleneck_dim=32, hidden_dim=64)
         t_head = MatryoshkaProjectionHead(scales=scales, bottleneck_dim=32, hidden_dim=64)
         student = utils.MultiCropWrapper(student_bb, s_head)

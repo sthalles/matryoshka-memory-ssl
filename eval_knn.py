@@ -290,6 +290,12 @@ if __name__ == "__main__":
         "--local_rank", default=0, type=int, help="Please ignore and do not set this argument."
     )
     parser.add_argument("--data_path", default="/path/to/imagenet/", type=str)
+    parser.add_argument(
+        "--output_file",
+        default="",
+        type=str,
+        help="Optional explicit path for k-NN results (defaults to <ckpt_dir>/knn_eval.txt).",
+    )
     args = parser.parse_args()
 
     utils.init_distributed_mode(args)
@@ -343,8 +349,13 @@ if __name__ == "__main__":
         for line in lines:
             print(line, flush=True)
 
-        if args.pretrained_weights and os.path.isfile(args.pretrained_weights):
+        out_path = args.output_file
+        if not out_path and args.pretrained_weights and os.path.isfile(args.pretrained_weights):
             out_path = os.path.join(os.path.dirname(args.pretrained_weights), "knn_eval.txt")
+        if out_path:
+            out_dir = os.path.dirname(out_path)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
             with open(out_path, "a") as f:
                 f.write("\n".join(lines) + "\n")
             print(f"Saved k-NN results to {out_path}", flush=True)

@@ -12,7 +12,7 @@
 
 # Ablation C: Progressive [CLS] Routing + Compact Multi-Scale Patch Memory + Coarse-to-Fine Patch Routing
 # 4x A100 80GB, global_bs = 1024 (256/gpu * 4), 100 epochs, 2G+10L multi-crop.
-# Patch Memory Bank sizes: [1024, 2048, 4096, 8192], Patch Routing top-k: [256, 128, 64].
+# Patch Memory Bank sizes: [2048, 2048, 4096, 8192], Patch Routing top-k: [256, 128, 64].
 
 set -euo pipefail
 
@@ -33,8 +33,8 @@ mkdir -p "${OUT_DIR}"
   --cross_memory_weight 0.75 \
   --cross_memory_warmup_epochs 10 \
   --patch_memory_weight 1.0 \
-  --patch_memory_sizes 1024 2048 4096 8192 \
-  --patch_partition_sizes 256 512 1024 2048 \
+  --patch_memory_sizes 2048 2048 4096 8192 \
+  --patch_partition_sizes 512 512 1024 2048 \
   --patch_enqueue_mode random \
   --patch_enqueue_per_image 1 \
   --patch_cross_memory_mode routed \

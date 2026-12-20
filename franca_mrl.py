@@ -42,7 +42,7 @@ class MRLDINOHead(nn.Module):
 
     Attaches an independent linear projection, 3-layer MLP, and weight-normalized
     parametric prototype codebook of size `int(out_dim * (dim / nesting_list[-1]))`
-    to each nested feature slice `x[..., :dim]`.
+    to each nested Representation Scale prefix `x[..., :dim]`.
     """
 
     def __init__(
@@ -81,14 +81,16 @@ class MRLDINOHead(nn.Module):
         self.prototype_counts = [
             int(out_dim * (dim / self.nesting_list[-1])) for dim in self.nesting_list
         ]
-        self.last_layers = nn.ModuleList(
-            [
-                weight_norm(nn.Linear(bottleneck_dim, n_proto, bias=False))
-                for n_proto in self.prototype_counts
-            ]
-        )
-
+        raw_last_layers = [
+            nn.Linear(bottleneck_dim, n_proto, bias=False)
+            for n_proto in self.prototype_counts
+        ]
+        # Initialize raw Linear weights before applying weight_norm (so trunc_normal_
+        # mutates the actual parameter tensor rather than weight_norm's computed property).
         self.apply(self._init_weights)
+        for layer in raw_last_layers:
+            self._init_weights(layer)
+        self.last_layers = nn.ModuleList([weight_norm(layer) for layer in raw_last_layers])
         for layer in self.last_layers:
             layer.parametrizations.weight.original0.data.fill_(1.0)
 

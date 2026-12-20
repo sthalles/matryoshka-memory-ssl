@@ -318,12 +318,6 @@ def get_args_parser():
         type=int,
         help="Top-Scale prototype count for --ssl_objective franca_mrl (smaller Scales scale proportionally as out_dim * dim / d).",
     )
-    parser.add_argument(
-        "--layer_scale_init",
-        default=0.0,
-        type=float,
-        help="Optional LayerScale init value (e.g., 1e-5 for ViT-B/L stability; 0.0 disables).",
-    )
     # Compact Multi-Scale Patch Memory (MIM) parameters
     parser.add_argument(
         "--patch_memory_weight",
@@ -602,7 +596,6 @@ def train_matryoshka(args):
             return_all_tokens=False,
             masked_im_modeling=use_mim,
             use_mean_pooling=args.use_mean_pooling,
-            init_values=args.layer_scale_init,
         )
         teacher = models.__dict__[args.arch](
             patch_size=args.patch_size,
@@ -610,7 +603,6 @@ def train_matryoshka(args):
             return_all_tokens=False,
             masked_im_modeling=use_mim,
             use_mean_pooling=args.use_mean_pooling,
-            init_values=args.layer_scale_init,
         )
         embed_dim = student.embed_dim
     # otherwise, we check if the architecture is in torchvision models

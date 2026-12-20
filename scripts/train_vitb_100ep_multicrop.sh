@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Base 4x A100 80GB multi-crop launcher for Matryoshka SSL (ViT-B/16, 100 epochs, 2G+10L).
-# Matches Franca's exact 5-level nesting [d/16, d/8, d/4, d/2, d] = [48, 96, 192, 384, 768],
+# Matches Franca's exact 5-Scale nesting [d/16, d/8, d/4, d/2, d] = [48, 96, 192, 384, 768],
 # with Memory Bank sizes [4096, 8192, 16384, 32768, 65536] and global_bs = 1024
 # (batch_size_per_gpu=128 * 4 GPUs * gradient_accumulation=2).
 # Peak LR = 1.875e-4 * (1024 / 256) = 7.5e-4 (matching MaSSL & Franca ViT-B schedules).

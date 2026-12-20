@@ -80,14 +80,23 @@ class TarWnidDataset(Dataset):
                         wnid = p
                         break
                 if wnid is not None:
-                    samples.append((member.name, wnid_to_in1k_idx[wnid]))
+                    samples.append((member, wnid_to_in1k_idx[wnid]))
                     valid_wnids.add(wnid)
 
         if not samples:
             raise ValueError(f"No valid ImageNet wnid images found in tar archive: {tar_path}")
 
-        self.samples = sorted(samples, key=lambda x: x[0])
+        # Store TarInfo objects for O(1) offset seeks instead of O(N) name lookups
+        self.samples = sorted(samples, key=lambda x: x[0].name)
         self.valid_in1k_indices = sorted(wnid_to_in1k_idx[w] for w in valid_wnids)
+
+    def close(self):
+        if self._tar is not None:
+            self._tar.close()
+            self._tar = None
+
+    def __del__(self):
+        self.close()
 
     def __len__(self):
         return len(self.samples)
@@ -95,8 +104,9 @@ class TarWnidDataset(Dataset):
     def __getitem__(self, idx):
         if self._tar is None:
             self._tar = tarfile.open(self.tar_path, "r")
-        member_name, label = self.samples[idx]
-        raw = self._tar.extractfile(member_name).read()
+        member, label = self.samples[idx]
+        with self._tar.extractfile(member) as f:
+            raw = f.read()
         with Image.open(io.BytesIO(raw)) as im:
             img = im.convert("RGB")
         if self.transform is not None:
@@ -165,9 +175,9 @@ def open_ood_dataset(path, wnid_to_in1k_idx, transform):
 # Layer-Wise Token Norms (Franca Appendix D.1 / Fig. 10) & RankMe Geometry
 # ---------------------------------------------------------------------------
 
-def compute_effective_rank(features):
-    """Compute RankMe effective rank and mean off-diagonal cosine for (N, D) features."""
-    x = features.float()
+def compute_effective_rank(representations):
+    """Compute RankMe effective rank and mean off-diagonal cosine for (N, D) Representations."""
+    x = representations.float()
     x_norm = torch.nn.functional.normalize(x, dim=-1, p=2)
     n = x_norm.shape[0]
     sub = x_norm[:min(4096, n)]

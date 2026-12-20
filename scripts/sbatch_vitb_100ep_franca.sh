@@ -12,7 +12,7 @@
 
 # Controlled Franca-style Parametric Matryoshka Clustering baseline on ViT-B/16 (100ep, IN-1K)
 # Uses Franca's exact copied MRLDINOHead + Sinkhorn-Knopp MRLDINOLoss (valeoai/Franca)
-# with matched 5-level nesting [48, 96, 192, 384, 768] and prototype counts [4096..65536].
+# with matched 5-Scale nesting [48, 96, 192, 384, 768] and prototype counts [4096..65536].
 
 set -euo pipefail
 
