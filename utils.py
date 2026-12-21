@@ -246,7 +246,7 @@ class SmoothedValue(object):
             return
         t = torch.tensor([self.count, self.total],
                          dtype=torch.float64, device='cuda')
-        dist.barrier()
+        dist.barrier(device_ids=[torch.cuda.current_device()])
         dist.all_reduce(t)
         t = t.tolist()
         self.count = int(t[0])
