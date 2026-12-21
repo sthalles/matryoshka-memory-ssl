@@ -11,3 +11,7 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`CONTEXT.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Experiment log
+
+Completed results, Gate A–D decisions, active Fox Slurm jobs, and cluster constraints live in `docs/experiments.md`. Keep it updated as runs finish.
