@@ -19,7 +19,7 @@ echo "=== LATEST LOG TAILS ==="
 for run_dir in runs/*/; do
   [[ -d "${run_dir}" ]] || continue
   if [[ -f "${run_dir}/train.log" ]]; then
-    last_line="$(tail -n 1 "${run_dir}/train.log" || true)"
+    last_line="$(grep -E 'Epoch:|Training time' "${run_dir}/train.log" | tail -n 1 || true)"
     if [[ -n "${last_line}" ]]; then
       echo "[${run_dir%/}] ${last_line}"
     fi
