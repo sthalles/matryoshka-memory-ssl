@@ -18,6 +18,16 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
   - Edit locally → commit & push to `origin/main` → `git pull --ff-only` on Fox (never edit directly on Fox).
   - Do **not** retrain single-scale MaSSL from scratch — user already has pretrained MaSSL checkpoints for naive-truncation comparisons.
   - Freeze architecture in Phase 1 (`ViT-S/16`, 100 ep) before launching Phase 2 publication runs (`ViT-S/16` 800 ep, `ViT-B/16` 400 ep, `ViT-L/16`).
+- **New-machine / fresh-session bootstrap**:
+  1. Install local pre-commit guardrails (`.git/hooks/pre-commit` is not cloned): `./scripts/install_hooks.sh`
+  2. Open persistent Fox SSH ControlMaster (requires 2FA once per machine/session):
+     `ssh -M -S ~/.ssh/fox.sock -o ServerAliveInterval=15 -o ControlPersist=yes -fN ec-thallesss@fox.educloud.no`
+  3. Check live Fox queue, recent `sacct`, and log tails in one command:
+     `ssh -n -T -o BatchMode=yes -S ~/.ssh/fox.sock ec-thallesss@fox.educloud.no "bash /fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl/scripts/fox_status.sh"`
+  4. Sync Fox repo after pushing local commits:
+     `ssh -n -T -o BatchMode=yes -S ~/.ssh/fox.sock ec-thallesss@fox.educloud.no "cd /fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl && git pull --ff-only"`
+  5. Run full unit tests on Fox (`pt2` env, 23 tests):
+     `ssh -n -T -o BatchMode=yes -S ~/.ssh/fox.sock ec-thallesss@fox.educloud.no "cd /fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl && /fp/homes01/u01/ec-thallesss/.conda/envs/pt2/bin/python -m unittest discover -s tests -v"`
 
 ---
 
@@ -81,3 +91,19 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 4. **Gate D (Equal-Compute Franca Baseline)**: Ready in `scripts/sbatch_vits_100ep_franca.sh` (`--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
 5. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): run across `multicrop`, `multicrop_routed`, `multicrop_active`, `vits_p_within`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
 6. **Phase 2 (Only after Phase 1 locks final architecture)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
+
+---
+
+## Immediate Next Actions (When Current Queue Finishes)
+
+1. **After `suite_within` (`4652229`) finishes (~45 min)**:
+   - Record `runs/vits16_100ep_multicrop/eval_suite/` results (k-NN `8..384`, retrieval, token norms, RankMe, and DAVIS 2017 VOS) in this file.
+2. **After `lin_routed` (`4652228`) finishes (~2.5h)**:
+   - Record final Ep-100 linear probe Top-1 from `runs/vits16_100ep_multicrop_routed/linear_eval/linear_log.txt`.
+   - Submit `suite_routed` **with** `linear_checkpoint.pth` so we get all 4 parts + zero-cost OOD (IN-A / IN-R) in one job:
+     `sbatch --job-name=suite_routed scripts/sbatch_eval_suite.sh runs/vits16_100ep_multicrop_routed/checkpoint0099.pth runs/vits16_100ep_multicrop_routed/eval_suite runs/vits16_100ep_multicrop_routed/linear_eval/linear_checkpoint.pth`
+   - *(Optional)* Run `eval_davis.py` on `runs/vits16_100ep_multicrop_active/checkpoint0099.pth` since `suite_active` (`4632958`) completed before DAVIS 2017 was added as step 4.
+3. **After `vits_p_within` (`4643248`) finishes (~15h)**:
+   - Inspect `runs/vits16_100ep_patch_within/knn_eval.txt` and run `python scripts/inspect_bank_rank.py runs/vits16_100ep_patch_within/checkpoint0099.pth`.
+   - Submit `sbatch --job-name=suite_p_within scripts/sbatch_eval_suite.sh runs/vits16_100ep_patch_within/checkpoint0099.pth runs/vits16_100ep_patch_within/eval_suite` to decide **Gate B** (compare global + DAVIS 2017 VOS + token norms vs `multicrop` and `multicrop_routed`).
+   - Launch **Gate C** (`sbatch scripts/sbatch_vits_100ep_patch_routed.sh`) and **Gate D** (`sbatch scripts/sbatch_vits_100ep_franca.sh`) as 4-GPU slots open (always respecting the 3-job cap).
