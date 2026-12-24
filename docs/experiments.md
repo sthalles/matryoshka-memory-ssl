@@ -47,25 +47,36 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 ### 3. Linear Probing (In Progress)
 
 - `runs/vits16_100ep_multicrop_routed/linear_eval` (5-head Matryoshka probe, `global_bs=256`, 100 ep):
-  - Best Top-1 through **Epoch 62 / 100** (job `4632917` currently finishing Ep 63→100):
-    - `scale_64`: **`67.95%`** | `scale_128`: **`71.38%`** | `scale_256`: **`73.46%`** | `scale_384`: **`74.40%`** | `dino_4blk` (1536-d): **`75.03%`**
+  - Best Top-1 through **Epoch 90 / 100** (job `4632917` timed out at 12h; resuming Ep 91→100 in job `4652228`):
+    - `scale_64`: **`69.13%`** | `scale_128`: **`72.08%`** | `scale_256`: **`73.70%`** | `scale_384`: **`74.52%`** | `dino_4blk` (1536-d): **`75.19%`**
+
+### 4. Fast Downstream Eval Suite (`eval_suite`)
+
+- **`runs/vits16_100ep_multicrop_active/eval_suite`** (job `4632958`, COMPLETED in `41m 17s`; ran before DAVIS 2017 was added as step 4):
+  - **Extreme-Low-Dim k-NN (20-NN Top-1)**: `8`: `25.58%` | `16`: `53.67%` | `32`: `65.69%` | `64`: `70.46%` | `128`: `71.81%` | `256`: `72.29%` | `384`: `72.36%`.
+  - **Retrieval (`imsize=512`, Med / Hard mAP)**:
+    - $\mathcal{R}$Oxford5k: `64`: `25.19 / 7.38%` → `384`: `28.45 / 8.19%`; 2-Stage `64→384 (M=200)`: **`28.29 / 8.05%`** (99.4% of full); `128→384 (M=100)`: **`28.43 / 8.20%`** (100% lossless).
+    - $\mathcal{R}$Paris6k: `64`: `52.30 / 25.24%` → `384`: **`56.28 / 29.53%`** (`mP@10=94.14%`); 2-Stage `64→384 (M=500)`: **`55.39 / 28.82%`**; `128→384 (M=500)`: **`56.18 / 29.46%`**.
+  - **Layer-Wise Token Norms (Franca Fig. 10, 5k IN-1K val)**: **`0.00%` outliers (`>3× med`)** across Layers 2–11; Layer-11 `mean(max_norm)=12.07` (artifact-free without registers).
+  - **Val `[CLS]` RankMe**: `64`: `57.5/64 (89.9%)` | `128`: `94.1/128 (73.5%)` | `256`: `125.0/256 (48.8%)` | `384`: `140.9/384 (36.7%)`.
 
 ---
 
-## Active Fox Slurm Queue (as of 2026-12-21 13:33, 3 / 3 Cap)
+## Active Fox Slurm Queue (as of 2026-12-24 10:15, 3 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4632917` | `lin_routed` | `accel` / `2× A100` (`gpu-13`) | **RUNNING** (Ep 63/100) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_multicrop_routed/linear_eval` |
-| `4632958` | `suite_active` | `accel` / `1× A100` | **PENDING** (`Resources`) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop_active/eval_suite` |
-| `4643248` | `vits_p_within` | `accel_long` / `4× A100 80GB` | **PENDING** | `scripts/sbatch_vits_100ep_patch_within.sh` → `runs/vits16_100ep_patch_within` |
+| `4643248` | `vits_p_within` | `accel_long` / `4× A100 80GB` (`gpu-8`) | **RUNNING** (Ep 64/100, ~15h left) | `scripts/sbatch_vits_100ep_patch_within.sh` → `runs/vits16_100ep_patch_within` |
+| `4652228` | `lin_routed` | `accel` / `2× A100` | **PENDING** (`4:00:00`, Ep 91→100) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_multicrop_routed/linear_eval` |
+| `4652229` | `suite_within` | `accel` / `1× A100` | **PENDING** (`2:00:00`, 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop/eval_suite` |
 
 ---
 
 ## Phase 1 Ablation Queue (ADR-0006 Gates)
 
 1. **Gate A (Teacher Diffusion)**: **DONE → DROP Teacher Diffusion.**
-2. **Gate B (Compact Patch Memory Within-Only)**: **QUEUED** (`4643248` `vits_p_within`: Prog. 4× `[CLS]` Routing + `CyclicMask` + `K_patch = [2048, 2048, 4096, 8192]`, `random` enqueue, Teacher Diffusion off).
+2. **Gate B (Compact Patch Memory Within-Only)**: **RUNNING** (`4643248` `vits_p_within`: Prog. 4× `[CLS]` Routing + `CyclicMask` + `K_patch = [2048, 2048, 4096, 8192]`, `random` enqueue, Teacher Diffusion off).
+   - *Ep-64 Bank Rank check*: `[CLS]` banks `204.7 / 223.9 / 227.6 / 224.8` (`/256`, `mean_cos=+0.0003–0.0006`); Patch banks `48.2 / 39.0 / 51.1 / 69.8` (`/256`, `mean_cos=+0.0023–0.0130`, collapse-free).
 3. **Gate C (Coarse-to-Fine Patch Routing & Curation)**: Ready in `scripts/sbatch_vits_100ep_patch_routed.sh` (`--patch_cross_memory_mode routed`, `--patch_routed_topk 256 128 64`), plus optional `--patch_enqueue_mode attn_salient` ablation if Gate B/C pass.
 4. **Gate D (Equal-Compute Franca Baseline)**: Ready in `scripts/sbatch_vits_100ep_franca.sh` (`--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
 5. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): run across `multicrop`, `multicrop_routed`, `multicrop_active`, `vits_p_within`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
