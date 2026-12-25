@@ -1,7 +1,4 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates.
-#
-# This software may be used and distributed in accordance with
-# the terms of the DINOv3 License Agreement.
+"""CyclicMask (inverted block masking + random 2D circular shift, from valeoai/Franca)."""
 
 import math
 import random
@@ -9,86 +6,81 @@ import random
 import numpy as np
 
 
-class MaskingGenerator:
-    def __init__(
-        self,
-        input_size,
-        num_masking_patches=None,
-        min_num_patches=4,
-        max_num_patches=None,
-        min_aspect=0.3,
-        max_aspect=None,
-    ):
-        if not isinstance(input_size, tuple):
-            input_size = (input_size,) * 2
+class BlockMasking:
+    """Contiguous block masking with optional 2D circular shift."""
+
+    def __init__(self, input_size: tuple[int, int], roll: bool = True, min_aspect: float = 0.3, max_aspect: float | None = None):
         self.height, self.width = input_size
-
-        self.num_patches = self.height * self.width
-        self.num_masking_patches = num_masking_patches
-
-        self.min_num_patches = min_num_patches
-        self.max_num_patches = num_masking_patches if max_num_patches is None else max_num_patches
-
-        max_aspect = max_aspect or 1 / min_aspect
+        self.roll = roll
+        max_aspect = max_aspect or 1.0 / min_aspect
         self.log_aspect_ratio = (math.log(min_aspect), math.log(max_aspect))
 
-    def __repr__(self):
-        repr_str = "Generator(%d, %d -> [%d ~ %d], max = %d, %.3f ~ %.3f)" % (
-            self.height,
-            self.width,
-            self.min_num_patches,
-            self.max_num_patches,
-            self.num_masking_patches,
-            self.log_aspect_ratio[0],
-            self.log_aspect_ratio[1],
+    def __call__(self, num_masking_patches: int = 0) -> np.ndarray:
+        if num_masking_patches <= 0:
+            return np.zeros((self.height, self.width), dtype=bool)
+
+        num_masking_patches = min(num_masking_patches, self.height * self.width)
+        min_lar = max(self.log_aspect_ratio[0], math.log(num_masking_patches / (self.width**2)))
+        max_lar = min(self.log_aspect_ratio[1], math.log(self.height**2 / (num_masking_patches + 1e-5)))
+        if min_lar > max_lar:
+            min_lar = max_lar
+
+        aspect_ratio = math.exp(random.uniform(min_lar, max_lar))
+        h = min(int(math.ceil(math.sqrt(num_masking_patches * aspect_ratio))), self.height)
+        w = min(int(math.ceil(math.sqrt(num_masking_patches / aspect_ratio))), self.width)
+
+        top = 0 if h >= self.height else random.randint(0, self.height - h)
+        left = 0 if w >= self.width else random.randint(0, self.width - w)
+
+        mask = np.zeros((self.height, self.width), dtype=bool)
+        mask[top : top + h, left : left + w] = True
+        ids = np.where(mask.flatten())[0][:num_masking_patches]
+        flat = np.zeros(self.height * self.width, dtype=bool)
+        flat[ids] = True
+        mask = flat.reshape((self.height, self.width))
+
+        if self.roll:
+            shift_x = random.randint(0, self.height - 1)
+            shift_y = random.randint(0, self.width - 1)
+            mask = np.roll(mask, (shift_x, shift_y), (0, 1))
+        return mask
+
+
+class InverseBlockMasking(BlockMasking):
+    """CyclicMask: masks everything except a contiguous 2D circularly-shifted visible block."""
+
+    def __call__(self, num_masking_patches: int = 0) -> np.ndarray:
+        total_patches = self.height * self.width
+        if num_masking_patches <= 0:
+            return np.zeros((self.height, self.width), dtype=bool)
+        if num_masking_patches >= total_patches:
+            return np.ones((self.height, self.width), dtype=bool)
+        complement_patches = max(1, total_patches - num_masking_patches)
+        return ~super().__call__(complement_patches)
+
+
+class MaskingGenerator:
+    """CyclicMask generator matching ADR-0006 and `masking.py` on `main`."""
+
+    def __init__(
+        self,
+        input_size: int | tuple[int, int],
+        min_aspect: float = 0.3,
+        max_aspect: float | None = None,
+        use_inverse_block: bool = True,
+        roll: bool = True,
+    ):
+        if not isinstance(input_size, tuple):
+            input_size = (input_size, input_size)
+        self.height, self.width = input_size
+        self.num_patches = self.height * self.width
+        cls = InverseBlockMasking if use_inverse_block else BlockMasking
+        self.block_masker = cls(
+            input_size=(self.height, self.width),
+            roll=roll,
+            min_aspect=min_aspect,
+            max_aspect=max_aspect,
         )
-        return repr_str
 
-    def get_shape(self):
-        return self.height, self.width
-
-    def _mask(self, mask, max_mask_patches):
-        delta = 0
-        for _ in range(10):
-            target_area = random.uniform(self.min_num_patches, max_mask_patches)
-            aspect_ratio = math.exp(random.uniform(*self.log_aspect_ratio))
-            h = int(round(math.sqrt(target_area * aspect_ratio)))
-            w = int(round(math.sqrt(target_area / aspect_ratio)))
-            if w < self.width and h < self.height:
-                top = random.randint(0, self.height - h)
-                left = random.randint(0, self.width - w)
-
-                num_masked = mask[top : top + h, left : left + w].sum()
-                # Overlap
-                if 0 < h * w - num_masked <= max_mask_patches:
-                    for i in range(top, top + h):
-                        for j in range(left, left + w):
-                            if mask[i, j] == 0:
-                                mask[i, j] = 1
-                                delta += 1
-
-                if delta > 0:
-                    break
-        return delta
-
-    def __call__(self, num_masking_patches=0):
-        mask = np.zeros(shape=self.get_shape(), dtype=bool)
-        mask_count = 0
-        while mask_count < num_masking_patches:
-            max_mask_patches = num_masking_patches - mask_count
-            max_mask_patches = min(max_mask_patches, self.max_num_patches)
-
-            delta = self._mask(mask, max_mask_patches)
-            if delta == 0:
-                break
-            else:
-                mask_count += delta
-
-        return self.complete_mask_randomly(mask, num_masking_patches)
-
-    def complete_mask_randomly(self, mask, num_masking_patches):
-        shape = mask.shape
-        m2 = mask.flatten()
-        to_add = np.random.choice(np.where(~m2)[0], size=num_masking_patches - m2.sum(), replace=False)
-        m2[to_add] = True
-        return m2.reshape(shape)
+    def __call__(self, num_masking_patches: int = 0) -> np.ndarray:
+        return self.block_masker(num_masking_patches)

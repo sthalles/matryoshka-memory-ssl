@@ -1,9 +1,9 @@
 """Pure FIFO Multi-Scale Memory Banks, Coarse-to-Fine Memory Routing, and Compact Patch Memory.
 
-Implements our Matryoshka Memory SSL objective directly on top of the DINOv3/FSDP2
-backbone without parametric prototype matrices:
+Implements Matryoshka Memory SSL directly on top of the DINOv3/FSDP2 backbone without
+parametric prototype matrices:
 1. Per-Scale circular FIFO Memory Banks updated in exact cross-Scale lockstep.
-2. Global [CLS] Within-Memory Loss over stochastic Memory Blocks + Coarse-to-Fine
+2. Global `[CLS]` Within-Memory Loss over stochastic Memory Blocks + Coarse-to-Fine
    Memory Routing over FIFO-aligned Routed Memory Blocks.
 3. Compact Multi-Scale Patch Memory Banks (`K_patch <= 8192`) with lockstep per-image
    patch curation, Within-Memory stochastic Memory Blocks, and optional Patch Routing.
@@ -59,7 +59,6 @@ class FIFOMemoryBank(nn.Module):
         init_q = F.normalize(torch.randn(self.out_dim, self.K, device=self.queue.device, dtype=torch.float32), dim=0)
         self.queue.copy_(init_q)
         self.queue_ptr.zero_()
-        # Ensure identical initial random Memory Bank across all distributed ranks.
         if dist.is_initialized():
             group = get_process_subgroup()
             dist.broadcast(self.queue, src=0, group=group)
@@ -98,18 +97,16 @@ class FIFOMemoryBank(nn.Module):
         else:
             slots = (torch.arange(batch_size, device=self.queue.device) + ptr) % self.K
             self.queue[:, slots] = keys_norm.T
-        new_ptr = (ptr + batch_size) % self.K
-        self.queue_ptr.fill_(float(new_ptr))
+        self.queue_ptr.fill_(float((ptr + batch_size) % self.K))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Cosine similarity logits between Embeddings `x` ([..., D]) and Memory Bank ([D, K])."""
+        """Cosine similarity logits between Embeddings `x` ([..., D]) and a snapshot of Memory Bank ([D, K])."""
         return x @ self.queue.clone().detach().to(x.dtype)
 
     @torch.no_grad()
     def effective_rank(self) -> float:
         """Compute RankMe effective rank of this Memory Bank's Embeddings (max = out_dim)."""
-        sv = torch.linalg.svdvals(self.queue.float())
-        sv = sv.clamp_min(1e-12)
+        sv = torch.linalg.svdvals(self.queue.float()).clamp_min(1e-12)
         p = sv / sv.sum()
         return float(torch.exp(-(p * torch.log(p)).sum()).item())
 
@@ -141,6 +138,37 @@ def _validate_broadcast_list(values: Sequence[int], target_len: int, name: str) 
     return vals
 
 
+def _build_scale_banks(
+    scales: Sequence[int],
+    memory_sizes: Sequence[int],
+    block_sizes: Sequence[int],
+    out_dim: int,
+    cross_memory_mode: str,
+    routed_topk: Sequence[int] | int,
+    prefix: str,
+) -> tuple[list[int], list[int], list[int], list[int], nn.ModuleList]:
+    """Validate per-Scale Memory Bank / Memory Block / routing parameters and build FIFO banks."""
+    scale_list = [int(s) for s in scales]
+    n_scales = len(scale_list)
+    mem_sizes = _validate_broadcast_list(memory_sizes, n_scales, f"{prefix}memory_sizes")
+    blk_sizes = _validate_broadcast_list(block_sizes, n_scales, f"{prefix}block_sizes")
+    for s, k, nb in zip(scale_list, mem_sizes, blk_sizes):
+        if nb <= 0 or k % nb != 0:
+            raise ValueError(f"{prefix}Memory Block size {nb} must evenly divide Memory Bank size {k} (Scale {s}).")
+
+    if cross_memory_mode not in ("none", "routed"):
+        raise ValueError(f"Unsupported {prefix}cross_memory_mode: {cross_memory_mode!r} (expected 'none' or 'routed').")
+
+    n_transitions = max(0, n_scales - 1)
+    topks = (
+        [int(routed_topk)] * n_transitions
+        if isinstance(routed_topk, int)
+        else _validate_broadcast_list(routed_topk, n_transitions, f"{prefix}routed_topk")
+    )
+    banks = nn.ModuleList([FIFOMemoryBank(K=k, out_dim=out_dim) for k in mem_sizes])
+    return scale_list, mem_sizes, blk_sizes, topks, banks
+
+
 class MultiScaleGlobalMemory(nn.Module):
     """Per-Scale `[CLS]` FIFO Memory Banks with Within-Memory Blocks + Coarse-to-Fine Routing."""
 
@@ -148,7 +176,7 @@ class MultiScaleGlobalMemory(nn.Module):
         self,
         scales: Sequence[int],
         memory_sizes: Sequence[int],
-        partition_sizes: Sequence[int],
+        block_sizes: Sequence[int],
         out_dim: int = 256,
         student_temp: float = 0.1,
         cross_memory_mode: str = "routed",
@@ -156,27 +184,18 @@ class MultiScaleGlobalMemory(nn.Module):
         ignore_diagonal: bool = True,
     ):
         super().__init__()
-        self.scales = [int(s) for s in scales]
-        n_scales = len(self.scales)
-        self.memory_sizes = _validate_broadcast_list(memory_sizes, n_scales, "memory_sizes")
-        self.partition_sizes = _validate_broadcast_list(partition_sizes, n_scales, "partition_sizes")
-        for s, k, nb in zip(self.scales, self.memory_sizes, self.partition_sizes):
-            if nb <= 0 or k % nb != 0:
-                raise ValueError(f"Memory Block size {nb} must evenly divide Memory Bank size {k} (Scale {s}).")
-
-        if cross_memory_mode not in ("none", "routed"):
-            raise ValueError(f"Unsupported cross_memory_mode: {cross_memory_mode!r} (expected 'none' or 'routed').")
+        self.scales, self.memory_sizes, self.block_sizes, self.routed_topks, self.banks = _build_scale_banks(
+            scales=scales,
+            memory_sizes=memory_sizes,
+            block_sizes=block_sizes,
+            out_dim=out_dim,
+            cross_memory_mode=cross_memory_mode,
+            routed_topk=routed_topk,
+            prefix="",
+        )
         self.cross_memory_mode = cross_memory_mode
         self.student_temp = float(student_temp)
         self.ignore_diagonal = bool(ignore_diagonal)
-
-        n_transitions = max(0, n_scales - 1)
-        if isinstance(routed_topk, int):
-            self.routed_topks = [int(routed_topk)] * n_transitions
-        else:
-            self.routed_topks = _validate_broadcast_list(routed_topk, n_transitions, "routed_topk")
-
-        self.banks = nn.ModuleList([FIFOMemoryBank(K=k, out_dim=out_dim) for k in self.memory_sizes])
 
     @torch.no_grad()
     def init_weights(self) -> None:
@@ -193,16 +212,6 @@ class MultiScaleGlobalMemory(nn.Module):
         teacher_temp: float,
         update_memory: bool = True,
     ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor, list[torch.Tensor]]:
-        """Compute Within-Memory Loss and Coarse-to-Fine Routed Cross-Memory Loss.
-
-        Args:
-            student_embs_per_scale: list of S tensors, each `[n_student_crops * B, D]`
-                ordered `[global_0, global_1, local_0, ...]`.
-            teacher_embs_per_scale: list of S tensors, each `[n_teacher_crops * B, D]`
-                ordered `[global_0, global_1]`.
-        Returns:
-            (within_loss, within_per_scale, cross_loss, cross_per_scale)
-        """
         num_scales = len(self.scales)
         device = student_embs_per_scale[0].device
 
@@ -213,7 +222,6 @@ class MultiScaleGlobalMemory(nn.Module):
 
         for s_idx in range(num_scales):
             bank = self.banks[s_idx]
-            # Capture FIFO pointer BEFORE enqueue so Routed Memory Blocks align 1-to-1 across Scales.
             ptrs_before.append(bank.ptr)
 
             s_logits = bank(student_embs_per_scale[s_idx]).float() / self.student_temp
@@ -226,15 +234,12 @@ class MultiScaleGlobalMemory(nn.Module):
             s_logits_list.append(s_logits)
             t_logits_list.append(t_logits)
 
-            # Within-Memory Loss: stochastic Memory Blocks per Scale
             k_size = self.memory_sizes[s_idx]
-            nb = self.partition_sizes[s_idx]
+            nb = self.block_sizes[s_idx]
             n_blocks = k_size // nb
             perm = torch.randperm(k_size, device=device)
 
-            s_views = [
-                v[:, perm].view(v.shape[0], n_blocks, nb) for v in s_logits.chunk(n_student_crops)
-            ]
+            s_views = [v[:, perm].view(v.shape[0], n_blocks, nb) for v in s_logits.chunk(n_student_crops)]
             t_probs = [
                 F.softmax(v[:, perm].view(v.shape[0], n_blocks, nb), dim=-1)
                 for v in t_logits.chunk(n_teacher_crops)
@@ -249,7 +254,6 @@ class MultiScaleGlobalMemory(nn.Module):
         if self.cross_memory_mode == "none" or num_scales < 2:
             return within_loss, within_per_scale, zero, [zero for _ in range(num_scales)]
 
-        # Coarse-to-Fine Memory Routing (Scale s-1 -> Scale s)
         cross_per_scale: list[torch.Tensor] = [zero]
         for s_idx in range(1, num_scales):
             k_prev = self.memory_sizes[s_idx - 1]
@@ -258,7 +262,7 @@ class MultiScaleGlobalMemory(nn.Module):
 
             with torch.no_grad():
                 t_prev_views = t_logits_list[s_idx - 1].detach().chunk(n_teacher_crops)
-                route_scores = sum(t_prev_views) / float(n_teacher_crops)  # [B, K_{s-1}]
+                route_scores = sum(t_prev_views) / float(n_teacher_crops)
                 if k_prev <= k_curr:
                     top_slots_prev = route_scores.topk(topk_r, dim=-1, largest=True, sorted=False).indices
                     routed_slots = map_slots_between_banks(
@@ -308,33 +312,24 @@ class MultiScalePatchMemory(nn.Module):
         self,
         scales: Sequence[int],
         memory_sizes: Sequence[int],
-        partition_sizes: Sequence[int],
+        block_sizes: Sequence[int],
         out_dim: int = 256,
         student_temp: float = 0.1,
         cross_memory_mode: str = "none",
         routed_topk: Sequence[int] | int = (256, 128, 64),
     ):
         super().__init__()
-        self.scales = [int(s) for s in scales]
-        n_scales = len(self.scales)
-        self.memory_sizes = _validate_broadcast_list(memory_sizes, n_scales, "patch_memory_sizes")
-        self.partition_sizes = _validate_broadcast_list(partition_sizes, n_scales, "patch_partition_sizes")
-        for s, k, nb in zip(self.scales, self.memory_sizes, self.partition_sizes):
-            if nb <= 0 or k % nb != 0:
-                raise ValueError(f"Patch Memory Block size {nb} must evenly divide Patch Memory Bank size {k} (Scale {s}).")
-
-        if cross_memory_mode not in ("none", "routed"):
-            raise ValueError(f"Unsupported patch cross_memory_mode: {cross_memory_mode!r}.")
+        self.scales, self.memory_sizes, self.block_sizes, self.routed_topks, self.banks = _build_scale_banks(
+            scales=scales,
+            memory_sizes=memory_sizes,
+            block_sizes=block_sizes,
+            out_dim=out_dim,
+            cross_memory_mode=cross_memory_mode,
+            routed_topk=routed_topk,
+            prefix="patch_",
+        )
         self.cross_memory_mode = cross_memory_mode
         self.student_temp = float(student_temp)
-
-        n_transitions = max(0, n_scales - 1)
-        if isinstance(routed_topk, int):
-            self.routed_topks = [int(routed_topk)] * n_transitions
-        else:
-            self.routed_topks = _validate_broadcast_list(routed_topk, n_transitions, "patch_routed_topk")
-
-        self.banks = nn.ModuleList([FIFOMemoryBank(K=k, out_dim=out_dim) for k in self.memory_sizes])
 
     @torch.no_grad()
     def init_weights(self) -> None:
@@ -350,7 +345,6 @@ class MultiScalePatchMemory(nn.Module):
         teacher_temp: float,
         update_memory: bool = True,
     ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor, list[torch.Tensor]]:
-        """Compute Patch Within-Memory Loss and optional Coarse-to-Fine Patch Routing Loss."""
         num_scales = len(self.scales)
         device = s_masked_embs_per_scale[0].device
 
@@ -372,9 +366,8 @@ class MultiScalePatchMemory(nn.Module):
             s_logits_list.append(s_logits)
             t_logits_list.append(t_logits)
 
-            # Stochastic Memory Blocks per Scale
             k_size = self.memory_sizes[s_idx]
-            nb = self.partition_sizes[s_idx]
+            nb = self.block_sizes[s_idx]
             n_blocks = k_size // nb
             perm = torch.randperm(k_size, device=device)
             s_perm = s_logits[:, perm].view(s_logits.shape[0], n_blocks, nb)
@@ -389,7 +382,6 @@ class MultiScalePatchMemory(nn.Module):
         if self.cross_memory_mode == "none" or num_scales < 2:
             return within_loss, within_per_scale, zero, [zero for _ in range(num_scales)]
 
-        # Coarse-to-Fine Patch Routing (Scale s-1 -> Scale s)
         routed_per_scale: list[torch.Tensor] = [zero]
         for s_idx in range(1, num_scales):
             k_coarse = self.memory_sizes[s_idx - 1]

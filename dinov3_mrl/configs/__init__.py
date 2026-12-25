@@ -1,8 +1,3 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates.
-#
-# This software may be used and distributed in accordance with
-# the terms of the DINOv3 License Agreement.
-
 from .config import (
     DinoV3SetupArgs,
     apply_scaling_rules_to_cfg,
@@ -11,6 +6,5 @@ from .config import (
     get_default_config,
     setup_config,
     setup_job,
-    setup_multidistillation,
     write_config,
 )

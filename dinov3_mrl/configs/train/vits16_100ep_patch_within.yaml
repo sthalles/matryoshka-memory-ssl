@@ -1,13 +1,16 @@
 # DINOv3 + FSDP2 equivalent of our best Phase 1 model (vits_p_within: 73.14% 10-NN / 73.06% 20-NN).
-# ViT-S/16, ImageNet-1K, 100 epochs (125,100 steps at global_bs=1024), 2G + 10L crops,
-# Progressive [CLS] Coarse-to-Fine Memory Routing (1024 -> 512 -> 256, w=0.75, 10ep warmup),
-# Compact Multi-Scale Patch Memory (K_patch=[2048, 2048, 4096, 8192], CyclicMask, w=1.0),
-# plus DINOv3 backbone upgrades (RoPE 2D, LayerScale 1e-5, layerwise LR decay 0.9, KoLeo 0.1, bf16 FSDP2).
+# Exact Matryoshka FIFO Memory + Coarse-to-Fine Routing + Compact Patch Memory setup:
+#   - ViT-S/16, ImageNet-1K, 100 epochs (125,100 iters at global_bs=1024), 2G + 10L crops
+#   - Scales [64, 128, 256, 384], shared projection head (separate_head: false), CyclicMask (inverted + roll)
+#   - [CLS] FIFO Memory [8k, 16k, 32k, 65k], Memory Blocks [2k, 4k, 8k, 16k], Routing [1024, 512, 256], w=0.75
+#   - Compact Patch FIFO Memory [2k, 2k, 4k, 8k], Memory Blocks [512, 512, 1024, 2048], w=1.0, random enqueue
+# DINOv3 backbone & optimization upgrades retained from DINOv3:
+#   - RoPE 2D, LayerScale 1e-5, layerwise LR decay 0.9, patch_embed_lr_mult 0.2, KoLeo 0.1, bf16 FSDP2.
+#   (Override `dino.koleo_loss_weight=0.0` if testing pure zero-KoLeo.)
 
 MODEL:
   META_ARCHITECTURE: MatryoshkaMetaArch
   DEVICE: cuda
-  WEIGHTS: ''
   DTYPE: bfloat16
 
 compute_precision:
@@ -18,7 +21,7 @@ compute_precision:
 matryoshka:
   scales: [64, 128, 256, 384]
   memory_sizes: [8192, 16384, 32768, 65536]
-  partition_sizes: [2048, 4096, 8192, 16384]
+  block_sizes: [2048, 4096, 8192, 16384]
   head_bottleneck_dim: 256
   head_hidden_dim: 2048
   head_nlayers: 3
@@ -31,9 +34,9 @@ matryoshka:
 
 patch_memory:
   loss_weight: 1.0
-  separate_head: true
+  separate_head: false
   memory_sizes: [2048, 2048, 4096, 8192]
-  partition_sizes: [512, 512, 1024, 2048]
+  block_sizes: [512, 512, 1024, 2048]
   enqueue_per_image: 1
   cross_memory_mode: none
   routed_topk: [256, 128, 64]
@@ -47,10 +50,11 @@ dino:
   koleo_loss_distributed: false
   koleo_topk: 1
 
-ibot:
+masking:
   mask_sample_probability: 0.5
   mask_ratio_min_max: [0.1, 0.5]
-  mask_random_circular_shift: true
+  use_inverse_block: true
+  roll: true
 
 train:
   batch_size_per_gpu: 256
@@ -97,10 +101,8 @@ optim:
   warmup_epochs: 10
   min_lr: 1.0e-06
   clip_grad: 3.0
-  freeze_last_layer_epochs: 0
   scaling_rule: linear_wrt_256
   patch_embed_lr_mult: 0.2
-  cam_head_wd_multiplier: 1.0
   layerwise_decay: 0.9
   multi_tensor_optim: true
 

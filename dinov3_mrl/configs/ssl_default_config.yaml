@@ -1,7 +1,6 @@
 MODEL:
   META_ARCHITECTURE: MatryoshkaMetaArch
   DEVICE: cuda
-  WEIGHTS: ''
   DTYPE: bfloat16
 compute_precision:
   param_dtype: bf16
@@ -18,7 +17,7 @@ matryoshka:
   - 16384
   - 32768
   - 65536
-  partition_sizes:
+  block_sizes:
   - 2048
   - 4096
   - 8192
@@ -37,13 +36,13 @@ matryoshka:
   cross_memory_warmup_epochs: 10
 patch_memory:
   loss_weight: 1.0
-  separate_head: true
+  separate_head: false
   memory_sizes:
   - 2048
   - 2048
   - 4096
   - 8192
-  partition_sizes:
+  block_sizes:
   - 512
   - 512
   - 1024
@@ -63,12 +62,13 @@ dino:
   koleo_loss_distributed: false
   koleo_topk: 1
   koleo_distributed_loss_group_size: null
-ibot:
+masking:
   mask_sample_probability: 0.5
   mask_ratio_min_max:
   - 0.1
   - 0.5
-  mask_random_circular_shift: true
+  use_inverse_block: true
+  roll: true
 train:
   batch_size_per_gpu: 256
   dataset_path: ImageFolder:split=TRAIN:root=/fp/projects01/ec35/data/IN2012
@@ -106,8 +106,6 @@ student:
   pos_embed_rope_jitter_coords: null
   pos_embed_rope_rescale_coords: null
   pos_embed_rope_dtype: bf16
-  fp8_enabled: false
-  fp8_filter: blocks
 teacher:
   momentum_teacher: 0.992
   final_momentum_teacher: 1.0
@@ -124,10 +122,8 @@ optim:
   min_lr: 1.0e-06
   schedule_trunc_extra: 0.0
   clip_grad: 3.0
-  freeze_last_layer_epochs: 0
   scaling_rule: linear_wrt_256
   patch_embed_lr_mult: 0.2
-  cam_head_wd_multiplier: 1.0
   layerwise_decay: 0.9
   multi_tensor_optim: true
   adamw_beta1: 0.9
@@ -142,8 +138,6 @@ crops:
   - 0.32
   global_crops_size: 224
   local_crops_size: 96
-  localcrops_subset_of_globalcrops: false
-  share_color_jitter: false
   horizontal_flips: true
   rgb_mean:
   - 0.485

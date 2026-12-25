@@ -9,7 +9,9 @@ import torch
 from omegaconf import OmegaConf
 from PIL import Image
 
+from dinov3_mrl.data.collate import collate_data_and_cast
 from dinov3_mrl.data.datasets.image_folder import ImageFolderSplit
+from dinov3_mrl.data.masking import MaskingGenerator
 from dinov3_mrl.eval.knn import knn_classifier_single_scale
 from dinov3_mrl.layers.fifo_memory import (
     FIFOMemoryBank,
@@ -19,6 +21,7 @@ from dinov3_mrl.layers.fifo_memory import (
 )
 from dinov3_mrl.layers.matryoshka_head import MatryoshkaProjectionHead
 from dinov3_mrl.train.matryoshka_meta_arch import MatryoshkaMetaArch
+from dinov3_mrl.train.param_groups import get_params_groups_with_decay_fsdp
 
 
 class TestDinov3Matryoshka(unittest.TestCase):
@@ -52,13 +55,11 @@ class TestDinov3Matryoshka(unittest.TestCase):
         self.assertEqual(bank_small.ptr, 0)
         self.assertEqual(bank_large.ptr, 0)
 
-        # Enqueue 5 steps of 5 items -> wraps past K=12 and K=24 non-divisibly
-        for step in range(5):
+        for _ in range(5):
             keys = torch.randn(5, 8)
             bank_small.update_queue(keys)
             bank_large.update_queue(keys)
 
-        # Every slot in bank_small must map to the exact same historical vector in bank_large
         all_small_slots = torch.arange(bank_small.K)
         mapped = map_slots_between_banks(
             all_small_slots, bank_small.ptr, bank_small.K, bank_large.ptr, bank_large.K
@@ -72,7 +73,7 @@ class TestDinov3Matryoshka(unittest.TestCase):
         mem = MultiScaleGlobalMemory(
             scales=[16, 32, 64],
             memory_sizes=[16, 32, 64],
-            partition_sizes=[8, 16, 32],
+            block_sizes=[8, 16, 32],
             out_dim=16,
             student_temp=0.1,
             cross_memory_mode="routed",
@@ -80,7 +81,7 @@ class TestDinov3Matryoshka(unittest.TestCase):
         )
         mem.init_weights()
         B = 4
-        n_student = 4  # 2 global + 2 local
+        n_student = 4
         n_teacher = 2
         s_embs = [torch.nn.functional.normalize(torch.randn(n_student * B, 16), dim=-1).requires_grad_(True) for _ in range(3)]
         t_embs = [torch.nn.functional.normalize(torch.randn(n_teacher * B, 16), dim=-1) for _ in range(3)]
@@ -98,8 +99,6 @@ class TestDinov3Matryoshka(unittest.TestCase):
             self.assertIsNotNone(emb.grad)
             self.assertTrue(torch.isfinite(emb.grad).all())
             self.assertGreater(emb.grad.abs().sum().item(), 0.0)
-
-        # Pointer advanced by B=4 in lockstep across all 3 banks
         for b in mem.banks:
             self.assertEqual(b.ptr, B)
 
@@ -108,7 +107,7 @@ class TestDinov3Matryoshka(unittest.TestCase):
             pmem = MultiScalePatchMemory(
                 scales=[16, 32, 64],
                 memory_sizes=[16, 16, 32],
-                partition_sizes=[8, 8, 16],
+                block_sizes=[8, 8, 16],
                 out_dim=16,
                 cross_memory_mode=mode,
                 routed_topk=[8, 8],
@@ -131,15 +130,34 @@ class TestDinov3Matryoshka(unittest.TestCase):
             for b in pmem.banks:
                 self.assertEqual(b.ptr, 4)
 
+    def test_cyclic_mask_and_collate_zero_local_crops(self):
+        mg = MaskingGenerator(input_size=(4, 4), use_inverse_block=True, roll=True)
+        m = mg(6)
+        self.assertEqual(m.shape, (4, 4))
+        self.assertEqual(int(m.sum()), 6)
+
+        # Collate with 0 local crops must not crash and must guarantee >=1 masked token
+        samples = [({"global_crops": [torch.randn(3, 64, 64), torch.randn(3, 64, 64)], "local_crops": []}, 0) for _ in range(2)]
+        batch = collate_data_and_cast(
+            samples,
+            mask_ratio_tuple=(0.1, 0.5),
+            mask_probability=0.5,
+            dtype=torch.float32,
+            n_tokens=16,
+            mask_generator=mg,
+        )
+        self.assertIsNone(batch["collated_local_crops"])
+        self.assertGreater(batch["mask_indices_list"].numel(), 0)
+
     def test_meta_arch_meta_nan_init_and_forward_backward_cpu(self):
         cfg = OmegaConf.create(
             {
-                "MODEL": {"META_ARCHITECTURE": "MatryoshkaMetaArch", "DEVICE": "cpu", "WEIGHTS": "", "DTYPE": "float32"},
+                "MODEL": {"META_ARCHITECTURE": "MatryoshkaMetaArch", "DEVICE": "cpu", "DTYPE": "float32"},
                 "compute_precision": {"param_dtype": "fp32", "reduce_dtype": "fp32", "sharding_strategy": "SHARD_GRAD_OP"},
                 "matryoshka": {
                     "scales": [64, 128, 256, 384],
                     "memory_sizes": [16, 32, 64, 64],
-                    "partition_sizes": [8, 16, 32, 32],
+                    "block_sizes": [8, 16, 32, 32],
                     "head_bottleneck_dim": 32,
                     "head_hidden_dim": 64,
                     "head_nlayers": 2,
@@ -152,9 +170,9 @@ class TestDinov3Matryoshka(unittest.TestCase):
                 },
                 "patch_memory": {
                     "loss_weight": 1.0,
-                    "separate_head": True,
+                    "separate_head": False,
                     "memory_sizes": [16, 16, 32, 32],
-                    "partition_sizes": [8, 8, 16, 16],
+                    "block_sizes": [8, 8, 16, 16],
                     "enqueue_per_image": 1,
                     "cross_memory_mode": "routed",
                     "routed_topk": [8, 8, 8],
@@ -170,7 +188,7 @@ class TestDinov3Matryoshka(unittest.TestCase):
                     "koleo_distributed_loss_group_size": None,
                 },
                 "train": {"OFFICIAL_EPOCH_LENGTH": 4},
-                "optim": {"epochs": 5, "layerwise_decay": 0.9, "patch_embed_lr_mult": 0.2, "cam_head_wd_multiplier": 1.0, "multi_tensor_optim": False},
+                "optim": {"epochs": 5, "layerwise_decay": 0.9, "patch_embed_lr_mult": 0.2, "multi_tensor_optim": False},
                 "crops": {"global_crops_size": 64, "local_crops_size": 32, "local_crops_number": 2},
                 "student": {
                     "arch": "vit_small",
@@ -197,14 +215,11 @@ class TestDinov3Matryoshka(unittest.TestCase):
                     "pos_embed_rope_jitter_coords": None,
                     "pos_embed_rope_rescale_coords": None,
                     "pos_embed_rope_dtype": "fp32",
-                    "fp8_enabled": False,
-                    "fp8_filter": "blocks",
                 },
             }
         )
         with torch.device("meta"):
             model = MatryoshkaMetaArch(cfg)
-        # Materialize on CPU with NaNs (mirrors train.py CUDA NaN check)
         model._apply(
             lambda t: torch.full_like(t, math.nan if t.dtype.is_floating_point else 123, device="cpu"),
             recurse=True,
@@ -215,6 +230,12 @@ class TestDinov3Matryoshka(unittest.TestCase):
                 self.assertFalse(torch.isnan(buf).any(), f"NaN in buffer {name}")
         for name, param in model.named_parameters():
             self.assertFalse(torch.isnan(param).any(), f"NaN in param {name}")
+
+        # Verify zero weight decay on cls_token and mask_token
+        pgs = get_params_groups_with_decay_fsdp(model.student["backbone"], lr_decay_rate=0.9, patch_embed_lr_mult=0.2)
+        wd_by_name = {g["name"]: g["wd_multiplier"] for g in pgs}
+        self.assertEqual(wd_by_name["cls_token"], 0.0)
+        self.assertEqual(wd_by_name["mask_token"], 0.0)
 
         B = 2
         g_crops = torch.randn(2, B, 3, 64, 64)
@@ -232,7 +253,7 @@ class TestDinov3Matryoshka(unittest.TestCase):
         self.assertGreater(loss_dict["patch_cross_weight"], 0.0)
         loss.backward()
 
-        for sub_name in ("backbone", "cls_head", "patch_head"):
+        for sub_name in ("backbone", "cls_head"):
             grad_sum = sum(p.grad.abs().sum().item() for p in model.student[sub_name].parameters() if p.grad is not None)
             self.assertGreater(grad_sum, 0.0, f"No gradient reached student.{sub_name}")
 
@@ -241,7 +262,6 @@ class TestDinov3Matryoshka(unittest.TestCase):
     def test_image_folder_split_leakage_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Valid layout
             cls_dir = root / "train" / "n01440764"
             cls_dir.mkdir(parents=True)
             Image.new("RGB", (16, 16)).save(cls_dir / "img0.jpg")
@@ -249,7 +269,6 @@ class TestDinov3Matryoshka(unittest.TestCase):
             self.assertEqual(len(ds), 1)
             self.assertEqual(int(ds.get_targets()[0]), 0)
 
-            # Leaked val folder inside train/ must fail fast
             leaked_dir = root / "train" / "val"
             leaked_dir.mkdir(parents=True)
             Image.new("RGB", (16, 16)).save(leaked_dir / "img1.jpg")
@@ -258,7 +277,6 @@ class TestDinov3Matryoshka(unittest.TestCase):
 
     def test_multiscale_knn_exact_accuracy(self):
         torch.manual_seed(0)
-        # 4 orthogonal class clusters in 16-d
         centers = torch.eye(4, 16)
         train_x = torch.cat([centers[c].unsqueeze(0).repeat(5, 1) + 0.05 * torch.randn(5, 16) for c in range(4)], dim=0)
         train_x = torch.nn.functional.normalize(train_x, dim=-1)

@@ -97,7 +97,7 @@ def should_reshard_after_forward(cfg: Any) -> bool:
 
 
 def unify_fsdp_comm_context(trained_model: nn.ModuleDict) -> None:
-    """Bind all submodels of trained_model (backbone, cam_head, ibot_head) to one FSDPCommContext.
+    """Bind all submodels of trained_model (backbone and projection heads) to one FSDPCommContext.
 
     nn.ModuleDict cannot be passed directly to fully_shard(), so each submodel is its own
     FSDP2 root. Sharing backbone's FSDPCommContext ensures every submodel schedules AllGather

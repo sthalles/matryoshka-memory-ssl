@@ -70,9 +70,9 @@ class KnnEvalConfig:
 
 @torch.no_grad()
 def knn_classifier_single_scale(
-    train_features: torch.Tensor,
+    train_reps: torch.Tensor,
     train_labels: torch.Tensor,
-    test_features: torch.Tensor,
+    test_reps: torch.Tensor,
     test_labels: torch.Tensor,
     ks: Tuple[int, ...],
     T: float,
@@ -81,24 +81,24 @@ def knn_classifier_single_scale(
 ) -> Dict[int, Tuple[float, float]]:
     """Exact cosine-weighted k-NN on GPU for a single L2-normalized Scale."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    train_feat_T = train_features.to(device=device, dtype=torch.float32).T.contiguous()  # [D, N_train]
+    train_reps_T = train_reps.to(device=device, dtype=torch.float32).T.contiguous()
     train_lbls = train_labels.to(device=device, dtype=torch.long)
     test_lbls = test_labels.to(device=device, dtype=torch.long)
 
     max_k = max(ks)
-    total = test_features.shape[0]
+    total = test_reps.shape[0]
     top1_hits = {k: 0.0 for k in ks}
     top5_hits = {k: 0.0 for k in ks}
 
     for idx in range(0, total, chunk_size):
-        q = test_features[idx : idx + chunk_size].to(device=device, dtype=torch.float32)
+        q = test_reps[idx : idx + chunk_size].to(device=device, dtype=torch.float32)
         targets = test_lbls[idx : idx + chunk_size]
         bs = q.shape[0]
 
-        sim = torch.mm(q, train_feat_T)  # [bs, N_train]
+        sim = torch.mm(q, train_reps_T)
         topk_sims, topk_idx = sim.topk(max_k, largest=True, sorted=True)
-        topk_labels = train_lbls[topk_idx]  # [bs, max_k]
-        weights = torch.exp(topk_sims / T)  # [bs, max_k]
+        topk_labels = train_lbls[topk_idx]
+        weights = torch.exp(topk_sims / T)
 
         for k in ks:
             votes = torch.zeros(bs, num_classes, device=device, dtype=torch.float32)
@@ -134,6 +134,11 @@ def eval_multiscale_knn(
         transform=transform,
         target_transform=get_target_transform(config.eval.test_dataset),
     )
+    if hasattr(train_dataset, "class_to_idx") and hasattr(test_dataset, "class_to_idx"):
+        assert train_dataset.class_to_idx == test_dataset.class_to_idx, (
+            "Train and val datasets have mismatched class_to_idx mappings!"
+        )
+
     num_classes = get_num_classes(train_dataset)
     eval_bs = config.eval.batch_size or config.train.batch_size
 
@@ -160,9 +165,9 @@ def eval_multiscale_knn(
             tr_s = F.normalize(train_raw[:, :scale].float(), dim=-1, p=2)
             te_s = F.normalize(test_raw[:, :scale].float(), dim=-1, p=2)
             scores = knn_classifier_single_scale(
-                train_features=tr_s,
+                train_reps=tr_s,
                 train_labels=train_labels,
-                test_features=te_s,
+                test_reps=te_s,
                 test_labels=test_labels,
                 ks=ks,
                 T=config.train.temperature,
@@ -191,7 +196,7 @@ def eval_multiscale_knn(
 
 def benchmark_launcher(eval_args: dict[str, object]) -> dict[str, Any]:
     dataclass_config, output_dir = args_dict_to_dataclass(eval_args=eval_args, config_dataclass=KnnEvalConfig)
-    model, model_context = load_model_and_context(dataclass_config.model, output_dir=output_dir)
+    model, model_context = load_model_and_context(dataclass_config.model)
     results_dict = eval_multiscale_knn(
         model=model, autocast_dtype=model_context["autocast_dtype"], config=dataclass_config
     )

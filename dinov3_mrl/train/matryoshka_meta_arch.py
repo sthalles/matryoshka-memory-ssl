@@ -12,6 +12,7 @@ Combines:
 
 import gc
 import logging
+from dataclasses import dataclass
 from functools import partial
 
 import torch
@@ -35,6 +36,22 @@ from dinov3_mrl.utils import count_parameters
 logger = logging.getLogger("dinov3_mrl")
 
 
+@dataclass
+class TeacherOutputs:
+    cls_embs: list[Tensor]
+    n_teacher_crops: int
+    masked_patch_embs: list[Tensor] | None = None
+    enq_patch_embs: list[Tensor] | None = None
+
+
+@dataclass
+class StudentOutputs:
+    cls_pre_head_global: Tensor
+    cls_embs: list[Tensor]
+    n_student_crops: int
+    masked_patch_embs: list[Tensor] | None = None
+
+
 class MatryoshkaMetaArch(nn.Module):
     """DINOv3 FSDP2 meta-architecture for Matryoshka FIFO Memory SSL."""
 
@@ -49,7 +66,12 @@ class MatryoshkaMetaArch(nn.Module):
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         gc.collect()
-        logger.info("Backbone architecture: %s | embed_dim=%d | params=%d", cfg.student.arch, embed_dim, count_parameters(student_backbone))
+        logger.info(
+            "Backbone architecture: %s | embed_dim=%d | params=%d",
+            cfg.student.arch,
+            embed_dim,
+            count_parameters(student_backbone),
+        )
 
         self.embed_dim = int(embed_dim)
         mrl_cfg = cfg.matryoshka
@@ -75,11 +97,10 @@ class MatryoshkaMetaArch(nn.Module):
             "cls_head": head_factory(),
         }
 
-        # Global [CLS] FIFO Memory Banks + Coarse-to-Fine Memory Routing
         self.global_memory = MultiScaleGlobalMemory(
             scales=self.scales,
             memory_sizes=mrl_cfg.memory_sizes,
-            partition_sizes=mrl_cfg.partition_sizes,
+            block_sizes=mrl_cfg.block_sizes,
             out_dim=mrl_cfg.head_bottleneck_dim,
             student_temp=mrl_cfg.student_temp,
             cross_memory_mode=mrl_cfg.cross_memory_mode,
@@ -87,20 +108,19 @@ class MatryoshkaMetaArch(nn.Module):
             ignore_diagonal=cfg.dino.global_ignore_diagonal,
         )
 
-        # Compact Multi-Scale Patch Memory Banks
         patch_cfg = cfg.patch_memory
         self.use_patch_memory = float(patch_cfg.loss_weight) > 0.0
         self.patch_loss_weight = float(patch_cfg.loss_weight)
         self.patch_enqueue_per_image = int(patch_cfg.enqueue_per_image)
         if self.use_patch_memory:
-            if patch_cfg.separate_head:
+            self.separate_patch_head = bool(patch_cfg.separate_head)
+            if self.separate_patch_head:
                 student_dict["patch_head"] = head_factory()
                 teacher_dict["patch_head"] = head_factory()
-            self.separate_patch_head = bool(patch_cfg.separate_head)
-            self.patch_memory = MultiScalePatchMemory(
+            self.patch_memory: MultiScalePatchMemory | None = MultiScalePatchMemory(
                 scales=self.scales,
                 memory_sizes=patch_cfg.memory_sizes,
-                partition_sizes=patch_cfg.partition_sizes,
+                block_sizes=patch_cfg.block_sizes,
                 out_dim=mrl_cfg.head_bottleneck_dim,
                 student_temp=mrl_cfg.student_temp,
                 cross_memory_mode=patch_cfg.cross_memory_mode,
@@ -116,7 +136,6 @@ class MatryoshkaMetaArch(nn.Module):
         self.teacher.requires_grad_(False)
         self.ema_params_lists = None
 
-        # KoLeo regularizer (optional, on pre-head student global [CLS] Representations)
         self.koleo_loss_weight = float(cfg.dino.koleo_loss_weight)
         if self.koleo_loss_weight > 0.0:
             if cfg.dino.koleo_loss_distributed:
@@ -132,7 +151,6 @@ class MatryoshkaMetaArch(nn.Module):
         self.n_local_crops = int(cfg.crops.local_crops_number)
         self.dino_loss_weight = float(cfg.dino.loss_weight)
 
-        # Warmup schedules for Coarse-to-Fine Routing weights (consumed in compute_losses)
         iter_per_epoch = int(cfg.train.OFFICIAL_EPOCH_LENGTH)
         total_iterations = max(1, iter_per_epoch * int(cfg.optim.epochs))
 
@@ -160,15 +178,16 @@ class MatryoshkaMetaArch(nn.Module):
 
         logger.info(
             "MatryoshkaMetaArch ready | scales=%s | cls_mem=%s | cls_blocks=%s | cls_routing=%s (topk=%s, w=%.2f) | "
-            "patch_mem=%s (w=%.2f, routing=%s, topk=%s) | koleo_w=%.3f",
+            "patch_mem=%s (w=%.2f, sep_head=%s, routing=%s, topk=%s) | koleo_w=%.3f",
             self.scales,
             list(mrl_cfg.memory_sizes),
-            list(mrl_cfg.partition_sizes),
+            list(mrl_cfg.block_sizes),
             mrl_cfg.cross_memory_mode,
             list(mrl_cfg.routed_topk),
             cross_w,
             list(patch_cfg.memory_sizes) if self.use_patch_memory else "OFF",
             self.patch_loss_weight,
+            self.separate_patch_head,
             patch_cfg.cross_memory_mode if self.use_patch_memory else "OFF",
             list(patch_cfg.routed_topk) if self.use_patch_memory else [],
             self.koleo_loss_weight,
@@ -191,7 +210,7 @@ class MatryoshkaMetaArch(nn.Module):
 
     def forward_backward(
         self,
-        data: dict[str, Tensor],
+        data: dict[str, Tensor | None],
         *,
         teacher_temp: float,
         iteration: int = 0,
@@ -201,7 +220,8 @@ class MatryoshkaMetaArch(nn.Module):
         global_crops = data["collated_global_crops"].cuda(non_blocking=True)
         B = global_crops.shape[0] // n_global_crops
 
-        local_crops = data["collated_local_crops"].cuda(non_blocking=True) if n_local_crops > 0 else None
+        raw_local = data["collated_local_crops"]
+        local_crops = raw_local.cuda(non_blocking=True) if (n_local_crops > 0 and raw_local is not None) else None
         masks = data["collated_masks"].cuda(non_blocking=True) if self.use_patch_memory else None
         mask_indices_list = data["mask_indices_list"].cuda(non_blocking=True) if self.use_patch_memory else None
 
@@ -236,42 +256,43 @@ class MatryoshkaMetaArch(nn.Module):
         global_crops: Tensor,
         *,
         mask_indices_list: Tensor | None,
-    ) -> dict[str, object]:
+    ) -> TeacherOutputs:
         n_crops, B, _c, _h, _w = global_crops.shape
         backbone_out = self.teacher["backbone"](global_crops.flatten(0, 1), is_training=True)
-        cls_tokens = backbone_out["x_norm_clstoken"]  # [n_crops * B, D]
-        cls_embs = self.teacher["cls_head"](cls_tokens)  # list[S] of [n_crops * B, d_emb]
+        cls_tokens = backbone_out["x_norm_clstoken"]
+        cls_embs = self.teacher["cls_head"](cls_tokens)
 
-        out: dict[str, object] = {
-            "cls_embs": cls_embs,
-            "n_teacher_crops": n_crops,
-        }
-
+        masked_patch_embs = None
+        enq_patch_embs = None
         if self.use_patch_memory:
             assert mask_indices_list is not None
-            patch_tokens = backbone_out["x_norm_patchtokens"]  # [n_crops * B, P, D]
+            patch_tokens = backbone_out["x_norm_patchtokens"]
             patch_head = self._get_patch_head(self.teacher)
 
-            # Masked patches aligned 1-to-1 with student masked positions
             masked_patches = torch.index_select(patch_tokens.flatten(0, 1), dim=0, index=mask_indices_list)
-            out["masked_patch_embs"] = patch_head(masked_patches)
+            masked_patch_embs = patch_head(masked_patches)
 
             # Lockstep per-image patch curation from Teacher global view 1 (matches [CLS] view-1 enqueue)
-            view1_patches = patch_tokens.unflatten(0, (n_crops, B))[1]  # [B, P, D]
+            view1_patches = patch_tokens.unflatten(0, (n_crops, B))[1]
             enq_idx = select_random_patch_indices(
                 batch_size=B,
                 num_patches=view1_patches.shape[1],
                 patches_per_image=self.patch_enqueue_per_image,
                 device=view1_patches.device,
-            )  # [B, P_enq]
+            )
             gathered = torch.gather(
                 view1_patches,
                 dim=1,
                 index=enq_idx.unsqueeze(-1).expand(-1, -1, view1_patches.shape[-1]),
-            ).flatten(0, 1)  # [B * P_enq, D]
-            out["enq_patch_embs"] = patch_head(gathered)
+            ).flatten(0, 1)
+            enq_patch_embs = patch_head(gathered)
 
-        return out
+        return TeacherOutputs(
+            cls_embs=cls_embs,
+            n_teacher_crops=n_crops,
+            masked_patch_embs=masked_patch_embs,
+            enq_patch_embs=enq_patch_embs,
+        )
 
     def get_student_output(
         self,
@@ -280,7 +301,7 @@ class MatryoshkaMetaArch(nn.Module):
         local_crops: Tensor | None,
         masks: Tensor | None,
         mask_indices_list: Tensor | None,
-    ) -> dict[str, object]:
+    ) -> StudentOutputs:
         n_global, B, _c, _h, _w = global_crops.shape
         g_flat = global_crops.flatten(0, 1)
 
@@ -301,38 +322,37 @@ class MatryoshkaMetaArch(nn.Module):
             all_cls = g_cls
             n_student_crops = n_global
 
-        cls_embs = self.student["cls_head"](all_cls)  # list[S] of [n_student_crops * B, d_emb]
+        cls_embs = self.student["cls_head"](all_cls)
 
-        out: dict[str, object] = {
-            "cls_pre_head_global": g_cls.unflatten(0, (n_global, B)),  # [2, B, D]
-            "cls_embs": cls_embs,
-            "n_student_crops": n_student_crops,
-        }
-
+        masked_patch_embs = None
         if self.use_patch_memory:
             assert mask_indices_list is not None
-            g_patch = global_out["x_norm_patchtokens"]  # [n_global * B, P, D]
+            g_patch = global_out["x_norm_patchtokens"]
             masked_patches = torch.index_select(g_patch.flatten(0, 1), dim=0, index=mask_indices_list)
-            patch_head = self._get_patch_head(self.student)
-            out["masked_patch_embs"] = patch_head(masked_patches)
+            masked_patch_embs = self._get_patch_head(self.student)(masked_patches)
 
-        return out
+        return StudentOutputs(
+            cls_pre_head_global=g_cls.unflatten(0, (n_global, B)),
+            cls_embs=cls_embs,
+            n_student_crops=n_student_crops,
+            masked_patch_embs=masked_patch_embs,
+        )
 
     def compute_losses(
         self,
         *,
-        teacher_out: dict[str, object],
-        student_out: dict[str, object],
+        teacher_out: TeacherOutputs,
+        student_out: StudentOutputs,
         teacher_temp: float,
         iteration: int,
     ) -> tuple[Tensor, dict[str, float | Tensor]]:
         loss_dict: dict[str, float | Tensor] = {}
 
-        within_loss, within_per_scale, cross_loss, cross_per_scale = self.global_memory(
-            student_out["cls_embs"],
-            teacher_out["cls_embs"],
-            n_student_crops=int(student_out["n_student_crops"]),
-            n_teacher_crops=int(teacher_out["n_teacher_crops"]),
+        within_loss, within_per_scale, cross_loss, _cross_per_scale = self.global_memory(
+            student_out.cls_embs,
+            teacher_out.cls_embs,
+            n_student_crops=student_out.n_student_crops,
+            n_teacher_crops=teacher_out.n_teacher_crops,
             teacher_temp=teacher_temp,
             update_memory=True,
         )
@@ -349,16 +369,18 @@ class MatryoshkaMetaArch(nn.Module):
         total_loss = self.dino_loss_weight * (within_loss + cross_weight * cross_loss)
 
         if self.koleo_loss is not None and self.koleo_loss_weight > 0.0:
-            g_pre = student_out["cls_pre_head_global"]  # [2, B, D]
+            g_pre = student_out.cls_pre_head_global
             koleo_val = sum(self.koleo_loss(x.float()) for x in g_pre) / float(g_pre.shape[0])
             loss_dict["koleo_loss"] = koleo_val
             total_loss = total_loss + self.koleo_loss_weight * float(g_pre.shape[0]) * koleo_val
 
         if self.use_patch_memory and self.patch_memory is not None:
+            assert student_out.masked_patch_embs is not None
+            assert teacher_out.masked_patch_embs is not None and teacher_out.enq_patch_embs is not None
             p_within, p_within_per_scale, p_routed, _p_routed_per_scale = self.patch_memory(
-                student_out["masked_patch_embs"],
-                teacher_out["masked_patch_embs"],
-                teacher_out["enq_patch_embs"],
+                student_out.masked_patch_embs,
+                teacher_out.masked_patch_embs,
+                teacher_out.enq_patch_embs,
                 teacher_temp=teacher_temp,
                 update_memory=True,
             )
@@ -419,8 +441,6 @@ class MatryoshkaMetaArch(nn.Module):
             cfg.crops.local_crops_number,
             global_crops_size=cfg.crops.global_crops_size,
             local_crops_size=cfg.crops.local_crops_size,
-            local_crops_subset_of_global_crops=cfg.crops.localcrops_subset_of_globalcrops,
-            share_color_jitter=cfg.crops.share_color_jitter,
             horizontal_flips=cfg.crops.horizontal_flips,
             mean=cfg.crops.rgb_mean,
             std=cfg.crops.rgb_std,
@@ -431,7 +451,6 @@ class MatryoshkaMetaArch(nn.Module):
             model=m,
             lr_decay_rate=self.cfg.optim.layerwise_decay,
             patch_embed_lr_mult=self.cfg.optim.patch_embed_lr_mult,
-            cam_head_wd_multiplier=self.cfg.optim.cam_head_wd_multiplier,
         )
         if self.cfg.optim.multi_tensor_optim:
             fused_params_groups = fuse_params_groups(params_groups)
