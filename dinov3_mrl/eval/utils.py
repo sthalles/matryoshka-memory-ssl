@@ -1,4 +1,4 @@
-"""Minimal feature extraction utilities for DINOv3 multi-Scale evaluation."""
+"""Minimal Representation extraction utilities for DINOv3 multi-Scale evaluation."""
 
 import logging
 
@@ -23,7 +23,7 @@ def all_gather_and_flatten(tensor_rank: torch.Tensor) -> torch.Tensor:
     return tensor_all_ranks.flatten(end_dim=1)
 
 
-def extract_features(model, dataset, batch_size: int, num_workers: int, gather_on_cpu: bool = True):
+def extract_representations(model, dataset, batch_size: int, num_workers: int, gather_on_cpu: bool = True):
     dataset_with_enumerated_targets = DatasetWithEnumeratedTargets(dataset)
     sample_count = len(dataset_with_enumerated_targets)
     data_loader = make_data_loader(
@@ -34,11 +34,11 @@ def extract_features(model, dataset, batch_size: int, num_workers: int, gather_o
         drop_last=False,
         shuffle=False,
     )
-    return extract_features_with_dataloader(model, data_loader, sample_count, gather_on_cpu)
+    return extract_representations_with_dataloader(model, data_loader, sample_count, gather_on_cpu)
 
 
 @torch.inference_mode()
-def extract_features_with_dataloader(model, data_loader, sample_count: int, gather_on_cpu: bool = True):
+def extract_representations_with_dataloader(model, data_loader, sample_count: int, gather_on_cpu: bool = True):
     gather_device = torch.device("cpu") if gather_on_cpu else torch.device("cuda")
     metric_logger = MetricLogger(delimiter="  ")
     reps, all_labels = None, None

@@ -248,10 +248,11 @@ def do_train(cfg, model, resume: bool = True):
             consecutive_nonfinite_count += 1
             bad_ranks = (~torch.isfinite(total_loss_all_ranks)).nonzero().flatten().tolist()
             logger.warning(
-                "Non-finite loss on ranks %s (consecutive=%d); skipping optimizer & EMA step.",
+                "Non-finite loss on ranks %s (consecutive=%d); skipping optimizer, EMA, and FIFO enqueue.",
                 bad_ranks,
                 consecutive_nonfinite_count,
             )
+            model.discard_memory_updates()
             optimizer.zero_grad(set_to_none=True)
             if consecutive_nonfinite_count > 2:
                 raise RuntimeError("Too many consecutive non-finite losses detected, aborting.")
@@ -259,6 +260,7 @@ def do_train(cfg, model, resume: bool = True):
             continue
 
         consecutive_nonfinite_count = 0
+        model.commit_memory_updates()
         optimizer.step()
         model.update_ema(mom)
 

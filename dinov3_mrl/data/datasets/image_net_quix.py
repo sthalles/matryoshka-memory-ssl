@@ -50,6 +50,10 @@ class ImageNetQuix(Dataset):
             val_idx_fname="val.idx.json",
         )
         self._targets_cache: np.ndarray | None = None
+        synset_path = Path(self.root) / "synset_match.json"
+        if synset_path.is_file():
+            with open(synset_path, encoding="utf-8") as f:
+                self.class_to_idx = {str(s): i for i, s in enumerate(json.load(f))}
 
     def get_targets(self) -> np.ndarray:
         """Resolve int64 ImageNet-1K class IDs without decoding JPEGs."""

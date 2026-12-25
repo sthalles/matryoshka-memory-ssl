@@ -180,11 +180,9 @@ def ac_compile_parallelize(
         all_pgs = [trained_model_process_group] + inference_only_models_process_groups
     if cfg.train.compile:
         for model in all_models:
-            for k in model:
-                if k == "backbone":
-                    ARCH_TYPE_MAP[type(model[k])]["compile_fn"](cfg, model[k])
-                else:
-                    model[k] = wrap_compile_block(model[k], use_cuda_graphs=False, is_backbone_block=False)
+            # Compile transformer blocks only; projection heads see variable masked-patch count M
+            # each step and would recompile under automatic_dynamic_shapes=False.
+            ARCH_TYPE_MAP[type(model["backbone"])]["compile_fn"](cfg, model["backbone"])
     DTYPE_MAP = {
         "fp16": torch.float16,
         "bf16": torch.bfloat16,

@@ -159,7 +159,7 @@ class SmoothedValue:
         if not distributed.is_enabled():
             return
         t = torch.tensor([self.count, self.total], dtype=torch.float64, device="cuda")
-        torch.distributed.barrier()
+        torch.distributed.barrier(device_ids=[torch.cuda.current_device()] if torch.cuda.is_available() else None)
         torch.distributed.all_reduce(t)
         t = t.tolist()
         self.count = int(t[0])

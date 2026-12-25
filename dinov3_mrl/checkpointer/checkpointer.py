@@ -71,7 +71,10 @@ def save_checkpoint(
                 else:
                     ckpt_dir.unlink()
                 logger.info(f"Deleted: {ckpt_dir}")
-            torch.distributed.barrier(group=process_group)
+            torch.distributed.barrier(
+                group=process_group,
+                device_ids=[torch.cuda.current_device()] if torch.cuda.is_available() else None,
+            )
         else:
             raise RuntimeError(f"Checkpoint already exists: {ckpt_dir}")
 
@@ -95,7 +98,10 @@ def save_checkpoint(
     # Rank 0 renames the temporary directory to the final checkpoint directory. All ranks wait for the rename.
     if rank == 0:
         ckpt_dir_tmp.rename(ckpt_dir)
-    torch.distributed.barrier()
+    torch.distributed.barrier(
+        group=process_group,
+        device_ids=[torch.cuda.current_device()] if torch.cuda.is_available() else None,
+    )
 
     logger.info(f"Saved: {ckpt_dir}")
 

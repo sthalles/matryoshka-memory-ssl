@@ -12,6 +12,7 @@ from PIL import Image
 from dinov3_mrl.data.collate import collate_data_and_cast
 from dinov3_mrl.data.datasets.image_folder import ImageFolderSplit
 from dinov3_mrl.data.masking import MaskingGenerator
+from dinov3_mrl.data.transforms import GaussianBlur
 from dinov3_mrl.eval.knn import knn_classifier_single_scale
 from dinov3_mrl.layers.fifo_memory import (
     FIFOMemoryBank,
@@ -237,6 +238,11 @@ class TestDinov3Matryoshka(unittest.TestCase):
         self.assertEqual(wd_by_name["cls_token"], 0.0)
         self.assertEqual(wd_by_name["mask_token"], 0.0)
 
+        # Verify no duplicate teacher.* / model_ema.* keys in state_dict
+        sd_keys = set(model.state_dict().keys())
+        self.assertTrue(any(k.startswith("model_ema.") for k in sd_keys))
+        self.assertFalse(any(k.startswith("teacher.") for k in sd_keys))
+
         B = 2
         g_crops = torch.randn(2, B, 3, 64, 64)
         l_crops = torch.randn(2, B, 3, 32, 32)
@@ -251,13 +257,27 @@ class TestDinov3Matryoshka(unittest.TestCase):
         self.assertTrue(torch.isfinite(loss))
         self.assertGreater(loss_dict["cls_cross_weight"], 0.0)
         self.assertGreater(loss_dict["patch_cross_weight"], 0.0)
+        # Deferred enqueue: FIFO pointers stay 0 until commit_memory_updates()
+        self.assertTrue(all(b.ptr == 0 for b in model.global_memory.banks))
+        self.assertTrue(all(b.ptr == 0 for b in model.patch_memory.banks))
         loss.backward()
+        model.commit_memory_updates()
+        self.assertTrue(all(b.ptr == B for b in model.global_memory.banks))
+        self.assertTrue(all(b.ptr == B for b in model.patch_memory.banks))
 
         for sub_name in ("backbone", "cls_head"):
             grad_sum = sum(p.grad.abs().sum().item() for p in model.student[sub_name].parameters() if p.grad is not None)
             self.assertGreater(grad_sum, 0.0, f"No gradient reached student.{sub_name}")
 
         model.update_ema(0.99)
+
+    def test_gaussian_blur_probability_not_inverted(self):
+        img = torch.zeros(3, 32, 32)
+        img[:, 16, 16] = 1.0
+        blur_always = GaussianBlur(p=1.0, radius_min=1.5, radius_max=1.5)
+        blur_never = GaussianBlur(p=0.0, radius_min=1.5, radius_max=1.5)
+        self.assertTrue(torch.equal(blur_never(img), img))
+        self.assertFalse(torch.equal(blur_always(img), img))
 
     def test_image_folder_split_leakage_guard(self):
         with tempfile.TemporaryDirectory() as tmp:

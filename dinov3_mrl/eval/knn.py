@@ -22,13 +22,12 @@ from dinov3_mrl.data import make_dataset
 from dinov3_mrl.data.transforms import (
     CROP_DEFAULT_SIZE,
     RESIZE_DEFAULT_SIZE,
-    get_target_transform,
     make_classification_eval_transform,
 )
 from dinov3_mrl.eval.data import get_num_classes
 from dinov3_mrl.eval.helpers import args_dict_to_dataclass, cli_parser, write_results
 from dinov3_mrl.eval.setup import ModelConfig, load_model_and_context
-from dinov3_mrl.eval.utils import extract_features
+from dinov3_mrl.eval.utils import extract_representations
 from dinov3_mrl.run.init import job_context
 
 logger = logging.getLogger("dinov3_mrl")
@@ -124,16 +123,8 @@ def eval_multiscale_knn(
         resize_size=config.transform.resize_size,
         crop_size=config.transform.crop_size,
     )
-    train_dataset = make_dataset(
-        dataset_str=config.train.dataset,
-        transform=transform,
-        target_transform=get_target_transform(config.train.dataset),
-    )
-    test_dataset = make_dataset(
-        dataset_str=config.eval.test_dataset,
-        transform=transform,
-        target_transform=get_target_transform(config.eval.test_dataset),
-    )
+    train_dataset = make_dataset(dataset_str=config.train.dataset, transform=transform)
+    test_dataset = make_dataset(dataset_str=config.eval.test_dataset, transform=transform)
     if hasattr(train_dataset, "class_to_idx") and hasattr(test_dataset, "class_to_idx"):
         assert train_dataset.class_to_idx == test_dataset.class_to_idx, (
             "Train and val datasets have mismatched class_to_idx mappings!"
@@ -145,11 +136,11 @@ def eval_multiscale_knn(
     # Extract RAW UNNORMALIZED [CLS] Representations once (never pre-normalize full dim!)
     with torch.autocast("cuda", dtype=autocast_dtype):
         logger.info("Extracting raw train Representations...")
-        train_raw, train_labels = extract_features(
+        train_raw, train_labels = extract_representations(
             model, train_dataset, config.train.batch_size, config.train.num_workers, gather_on_cpu=True
         )
         logger.info("Extracting raw val Representations...")
-        test_raw, test_labels = extract_features(
+        test_raw, test_labels = extract_representations(
             model, test_dataset, eval_bs, config.eval.num_workers, gather_on_cpu=True
         )
 
@@ -189,7 +180,7 @@ def eval_multiscale_knn(
         logger.info("Wrote multi-Scale k-NN table to %s", txt_path)
 
     if distributed.is_enabled():
-        torch.distributed.barrier()
+        torch.distributed.barrier(device_ids=[torch.cuda.current_device()] if torch.cuda.is_available() else None)
     logger.info("Multi-Scale k-NN finished in %ds", int(time.time() - start))
     return results_dict
 
