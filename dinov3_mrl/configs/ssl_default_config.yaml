@@ -1,0 +1,161 @@
+MODEL:
+  META_ARCHITECTURE: MatryoshkaMetaArch
+  DEVICE: cuda
+  WEIGHTS: ''
+  DTYPE: bfloat16
+compute_precision:
+  param_dtype: bf16
+  reduce_dtype: fp32
+  sharding_strategy: SHARD_GRAD_OP
+matryoshka:
+  scales:
+  - 64
+  - 128
+  - 256
+  - 384
+  memory_sizes:
+  - 8192
+  - 16384
+  - 32768
+  - 65536
+  partition_sizes:
+  - 2048
+  - 4096
+  - 8192
+  - 16384
+  head_bottleneck_dim: 256
+  head_hidden_dim: 2048
+  head_nlayers: 3
+  head_use_bn: false
+  student_temp: 0.1
+  cross_memory_mode: routed
+  routed_topk:
+  - 1024
+  - 512
+  - 256
+  cross_memory_weight: 0.75
+  cross_memory_warmup_epochs: 10
+patch_memory:
+  loss_weight: 1.0
+  separate_head: true
+  memory_sizes:
+  - 2048
+  - 2048
+  - 4096
+  - 8192
+  partition_sizes:
+  - 512
+  - 512
+  - 1024
+  - 2048
+  enqueue_per_image: 1
+  cross_memory_mode: none
+  routed_topk:
+  - 256
+  - 128
+  - 64
+  cross_memory_weight: 0.5
+  cross_memory_warmup_epochs: 10
+dino:
+  loss_weight: 1.0
+  global_ignore_diagonal: true
+  koleo_loss_weight: 0.1
+  koleo_loss_distributed: false
+  koleo_topk: 1
+  koleo_distributed_loss_group_size: null
+ibot:
+  mask_sample_probability: 0.5
+  mask_ratio_min_max:
+  - 0.1
+  - 0.5
+  mask_random_circular_shift: true
+train:
+  batch_size_per_gpu: 256
+  dataset_path: ImageFolder:split=TRAIN:root=/fp/projects01/ec35/data/IN2012
+  output_dir: .
+  seed: 0
+  num_workers: 10
+  OFFICIAL_EPOCH_LENGTH: 1251
+  checkpointing: false
+  checkpointing_full: false
+  compile: false
+  cudagraphs: false
+  cache_dataset: false
+student:
+  arch: vit_small
+  patch_size: 16
+  drop_path_rate: 0.1
+  layerscale: 1.0e-05
+  ffn_layer: mlp
+  ffn_ratio: 4.0
+  qkv_bias: true
+  proj_bias: true
+  ffn_bias: true
+  norm_layer: layernorm
+  n_storage_tokens: 0
+  mask_k_bias: false
+  untie_cls_and_patch_norms: false
+  untie_global_and_local_cls_norm: false
+  in_chans: 3
+  pos_embed_type: rope
+  pos_embed_rope_base: 100.0
+  pos_embed_rope_min_period: null
+  pos_embed_rope_max_period: null
+  pos_embed_rope_normalize_coords: separate
+  pos_embed_rope_shift_coords: null
+  pos_embed_rope_jitter_coords: null
+  pos_embed_rope_rescale_coords: null
+  pos_embed_rope_dtype: bf16
+  fp8_enabled: false
+  fp8_filter: blocks
+teacher:
+  momentum_teacher: 0.992
+  final_momentum_teacher: 1.0
+  warmup_teacher_temp: 0.04
+  teacher_temp: 0.07
+  warmup_teacher_temp_epochs: 30
+optim:
+  epochs: 100
+  optimizer: adamw
+  weight_decay: 0.04
+  weight_decay_end: 0.4
+  lr: 0.0005
+  warmup_epochs: 10
+  min_lr: 1.0e-06
+  schedule_trunc_extra: 0.0
+  clip_grad: 3.0
+  freeze_last_layer_epochs: 0
+  scaling_rule: linear_wrt_256
+  patch_embed_lr_mult: 0.2
+  cam_head_wd_multiplier: 1.0
+  layerwise_decay: 0.9
+  multi_tensor_optim: true
+  adamw_beta1: 0.9
+  adamw_beta2: 0.999
+crops:
+  global_crops_scale:
+  - 0.32
+  - 1.0
+  local_crops_number: 10
+  local_crops_scale:
+  - 0.05
+  - 0.32
+  global_crops_size: 224
+  local_crops_size: 96
+  localcrops_subset_of_globalcrops: false
+  share_color_jitter: false
+  horizontal_flips: true
+  rgb_mean:
+  - 0.485
+  - 0.456
+  - 0.406
+  rgb_std:
+  - 0.229
+  - 0.224
+  - 0.225
+evaluation:
+  eval_period_iterations: 62550
+checkpointing:
+  period: 6255
+  max_to_keep: 2
+  keep_every: 9999999999999999
