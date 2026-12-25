@@ -82,6 +82,15 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 | `4652228` | `lin_routed` | `accel` / `2× A100` | **PENDING** (`4:00:00`, Ep 91→100) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_multicrop_routed/linear_eval` |
 | `4652229` | `suite_within` | `accel` / `1× A100` | **PENDING** (`2:00:00`, 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop/eval_suite` |
 
+## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
+
+- **Remote repo**: `/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl` (branch `feat/dinov3-backbone` @ `a55e59a`; `main` untouched)
+- **SSH socket**: `ssh -MNf -o ControlMaster=yes -o ControlPath=~/.ssh/olivia-ctrl -o ControlPersist=4h -o ServerAliveInterval=30 thalva@olivia.sigma2.no`
+
+| Job ID | Name | Partition / GPUs | State | Script / Output |
+|---|---|---|---|---|
+| `3442434` | `mrl_d3_vits` | `accel` / `2× GH200 120GB` | **PENDING** (`1-12:00:00`, `bs=512/GPU`, `2G+8L`, KoLeo `0.0`) | `scripts/sbatch_olivia_vits_100ep_dinov3.sh` → `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/vits16_100ep_dinov3_patch_within` (persists final ckpt & `knn_eval.txt` to `runs/vits16_100ep_dinov3_patch_within`) |
+
 ---
 
 ## Phase 1 Ablation Queue (ADR-0006 Gates)
@@ -90,8 +99,16 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 2. **Gate B (Compact Patch Memory Within-Only)**: **DONE → PASS on global k-NN (`73.14 / 73.06%`)** (`4643248` `vits_p_within` completed cleanly; dense/DAVIS eval queued next via `suite_p_within`).
 3. **Gate C (Coarse-to-Fine Patch Routing & Curation)**: **QUEUED** (`4654977` `vits_p_routed`: adds `--patch_cross_memory_mode routed`, `--patch_routed_topk 256 128 64`, `--patch_cross_memory_weight 0.5` with `random` enqueue to isolate Patch Routing), plus optional `--patch_enqueue_mode attn_salient` ablation next.
 4. **Gate D (Equal-Compute Franca Baseline)**: Ready in `scripts/sbatch_vits_100ep_franca.sh` (`--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
-5. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): run across `multicrop`, `multicrop_routed`, `multicrop_active`, `vits_p_within`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
-6. **Phase 2 (Only after Phase 1 locks final architecture)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
+5. **DINOv3 Backbone Control (`feat/dinov3-backbone`)**: **QUEUED on Olivia** (`3442434`, exact `vits_p_within` memory/loss recipe on DINOv3 RoPE + LayerScale + FSDP2 `bf16` + `2G+8L` + KoLeo `0.0`); compare `8..384` k-NN directly against Fox `vits_p_within` (`73.14 / 73.06%`).
+6. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): run across `multicrop`, `multicrop_routed`, `multicrop_active`, `vits_p_within`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
+7. **Phase 2 (Only after Phase 1 locks final architecture)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
+
+### Planned Follow-Up Ablations (Patch Memory Turnover & Capacity)
+
+Motivated by the Ep-100 `vits_p_within` Patch Memory Bank effective rank (`35.7 / 31.8 / 51.4 / 72.7`) and short 2-step turnover at Scale 64 (`K_patch=2048` with `1,024` patches inserted/step):
+
+1. **Smaller Patch Insert Batch Size (`B_patch_enq = 512` or `256` instead of `1024`)**: subsample a fixed global quota of `512` or `256` curated patches per step in exact cross-Scale FIFO lockstep. Keeps Patch Memory Banks compact (`[1k, 2k, 4k, 8k]` without repeating `2k`) while increasing history span to **4–32 steps** at zero extra compute (synergizes naturally with `attn_salient` foreground curation).
+2. **Larger Tapered Patch Memory Pyramid (`K_patch_max = 32k`, e.g. `[4k, 8k, 16k, 32k]`, blocks `[1k, 2k, 4k, 8k]`)**: strict 2× geometric progression across Scales with 4–32 steps of history at `1024` inserts/step (or 8–64 at `512` inserts/step) to test whether longer patch history lifts Patch Bank RankMe and dense/global accuracy.
 
 ---
 
