@@ -11,7 +11,7 @@
 #SBATCH --output=runs/vits16_100ep_dinov3_patch_within/slurm_%j.log
 
 # DINOv3 + FSDP2 equivalent of our best 100-epoch ViT-S/16 model (vits_p_within).
-# 4x A100 80GB, global_bs = 1024 (256/gpu * 4), 100 epochs (125,100 steps), 2G+10L crops.
+# 4x A100 80GB, global_bs = 1024 (256/gpu * 4), 100 epochs (125,100 steps), 2G+8L crops.
 # Automatically runs multi-Scale k-NN (8..384) at completion.
 #
 # Usage (from the Fox dinov3 worktree):

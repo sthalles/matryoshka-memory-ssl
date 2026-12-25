@@ -132,7 +132,7 @@ crops:
   global_crops_scale:
   - 0.32
   - 1.0
-  local_crops_number: 10
+  local_crops_number: 8
   local_crops_scale:
   - 0.05
   - 0.32

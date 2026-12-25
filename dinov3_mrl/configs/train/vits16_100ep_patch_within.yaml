@@ -1,6 +1,6 @@
 # DINOv3 + FSDP2 equivalent of our best Phase 1 model (vits_p_within: 73.14% 10-NN / 73.06% 20-NN).
 # Exact Matryoshka FIFO Memory + Coarse-to-Fine Routing + Compact Patch Memory setup:
-#   - ViT-S/16, ImageNet-1K, 100 epochs (125,100 iters at global_bs=1024), 2G + 10L crops
+#   - ViT-S/16, ImageNet-1K, 100 epochs (125,100 iters at global_bs=1024), 2G + 8L crops (DINOv3 default)
 #   - Scales [64, 128, 256, 384], shared projection head (separate_head: false), CyclicMask (inverted + roll)
 #   - [CLS] FIFO Memory [8k, 16k, 32k, 65k], Memory Blocks [2k, 4k, 8k, 16k], Routing [1024, 512, 256], w=0.75
 #   - Compact Patch FIFO Memory [2k, 2k, 4k, 8k], Memory Blocks [512, 512, 1024, 2048], w=1.0, random enqueue
@@ -108,7 +108,7 @@ optim:
 
 crops:
   global_crops_scale: [0.32, 1.0]
-  local_crops_number: 10
+  local_crops_number: 8
   local_crops_scale: [0.05, 0.32]
   global_crops_size: 224
   local_crops_size: 96
