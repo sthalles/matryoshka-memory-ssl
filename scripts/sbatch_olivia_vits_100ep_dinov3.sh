@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# DINOv3 + FSDP2 Matryoshka FIFO Memory SSL (ViT-S/16, ImageNet-1K, 100 epochs, global_bs=1024)
-# on Olivia (nn8104k / accel, 4x NVIDIA GH200 120GB) + automatic multi-Scale k-NN (8..384).
+# DINOv3 + FSDP2 Matryoshka FIFO Memory SSL (ViT-S/16, ImageNet-1K, 100 epochs, bs=512/GPU, global_bs=1024)
+# on Olivia (nn8104k / accel, 2x NVIDIA GH200 120GB) + automatic multi-Scale k-NN (8..384).
 #
 # Usage (from /cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl):
 #   sbatch scripts/sbatch_olivia_vits_100ep_dinov3.sh [RUN_NAME] [EXTRA_OPTS...]
@@ -9,10 +9,10 @@
 #SBATCH --account=nn8104k
 #SBATCH --partition=accel
 #SBATCH --nodes=1
-#SBATCH --gpus-per-node=4
-#SBATCH --cpus-per-task=64
-#SBATCH --mem=320G
-#SBATCH --time=1-00:00:00
+#SBATCH --gpus-per-node=2
+#SBATCH --cpus-per-task=36
+#SBATCH --mem=240G
+#SBATCH --time=1-12:00:00
 #SBATCH --output=/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/slurm-%x-%j.out
 
 set -euo pipefail
@@ -35,10 +35,10 @@ export TORCHRUN_PATH="/usr/local/bin/torchrun"
 export TRAIN_DATASET="ImageNetQuix:split=TRAIN:root=/dataset/IN1k"
 export VAL_DATASET="ImageNetQuix:split=VAL:root=/dataset/IN1k"
 
-export NPROC="${SLURM_GPUS_ON_NODE:-4}"
+export NPROC="${SLURM_GPUS_ON_NODE:-2}"
 export GLOBAL_BS=1024
 export BS_PER_GPU=$((GLOBAL_BS / NPROC))
-export NUM_WORKERS=$(( ${SLURM_CPUS_PER_TASK:-64} / NPROC - 4 ))
+export NUM_WORKERS=$(( ${SLURM_CPUS_PER_TASK:-36} / NPROC - 4 ))
 if [ "${NUM_WORKERS}" -lt 8 ]; then export NUM_WORKERS=8; fi
 
 export EXTRA_ARGS="$*"
