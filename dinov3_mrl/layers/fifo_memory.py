@@ -103,7 +103,7 @@ class FIFOMemoryBank(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Cosine similarity logits between Embeddings `x` ([..., D]) and Memory Bank ([D, K])."""
-        return x @ self.queue.detach().to(x.dtype)
+        return x @ self.queue.clone().detach().to(x.dtype)
 
     @torch.no_grad()
     def effective_rank(self) -> float:
