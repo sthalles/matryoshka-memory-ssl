@@ -33,17 +33,19 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ## Completed Experiments (`ViT-S/16`, ImageNet-1K, 100 Epochs, `global_bs = 1024`)
 
-### 1. Multi-Crop (`2G + 10L`, `K = [8k, 16k, 32k, 65k]`, `N_b = [2k, 4k, 8k, 16k]`) — Gate A 2×2 Ablation
+### 1. Multi-Crop (`2G + 10L`, `K = [8k, 16k, 32k, 65k]`, `N_b = [2k, 4k, 8k, 16k]`) — Gate A & Gate B Ablations
 
-| Run Dir (on Fox) | Routing | Teacher Diffusion | Scale 32 (10/20-NN) | Scale 64 | Scale 128 | Scale 256 | Scale 384 | Ep-100 Bank Eff. Rank (`/256`) |
+| Run Dir (on Fox) | `[CLS]` Routing | Teacher Diff. / Patch Mem. | Scale 32 (10/20-NN) | Scale 64 | Scale 128 | Scale 256 | Scale 384 | Ep-100 `[CLS]` Rank (`/256`) |
 |---|---|---|---|---|---|---|---|---|
 | *MaSSL paper ref (single-scale)* | — | — | — | — | — | — | `71.9%` | — |
-| `runs/vits16_100ep_multicrop` | ✗ (Within-Only) | ✗ | `65.51 / 65.62` | `70.27 / 70.10` | `71.36 / 71.18` | `71.75 / 71.56` | `71.84 / 71.59` | `207.5 / 218.8 / 222.5 / 223.9` |
-| `runs/vits16_100ep_multicrop_diffusion` | ✗ | ✓ (`α=0.25, k=[16,12,8,4]`) | `65.17 / 65.20` | `69.63 / 69.57` | `70.89 / 70.79` | `71.42 / 71.28` | `71.50 / 71.40` | `203.5 / 224.1 / 230.5 / 231.4` |
-| `runs/vits16_100ep_multicrop_routed` | ✓ (flat `R=1024, w=0.5`) | ✗ | **`65.67 / 65.83`** | **`70.47 / 70.41`** | `71.80` / **`71.67`** | `72.20 / 72.03` | `72.32 / 72.21` | `210.2 / 224.6 / 227.0 / 228.4` |
-| `runs/vits16_100ep_multicrop_active` | ✓ (prog `1024→512→256, w=0.75`) | ✓ (`α=0.25, k=[16,12,8,4]`) | `65.59 / 65.69` | `70.46 / 70.37` | **`71.81`** / `71.63` | **`72.29 / 72.12`** | **`72.36 / 72.23`** | **`208.6 / 232.0 / 235.7 / 236.1`** |
+| `runs/vits16_100ep_multicrop` | ✗ (Within-Only) | — | `65.51 / 65.62` | `70.27 / 70.10` | `71.36 / 71.18` | `71.75 / 71.56` | `71.84 / 71.59` | `207.5 / 218.8 / 222.5 / 223.9` |
+| `runs/vits16_100ep_multicrop_diffusion` | ✗ | Diff (`α=0.25`) | `65.17 / 65.20` | `69.63 / 69.57` | `70.89 / 70.79` | `71.42 / 71.28` | `71.50 / 71.40` | `203.5 / 224.1 / 230.5 / 231.4` |
+| `runs/vits16_100ep_multicrop_routed` | ✓ (flat `R=1024, w=0.5`) | — | `65.67 / 65.83` | `70.47 / 70.41` | `71.80 / 71.67` | `72.20 / 72.03` | `72.32 / 72.21` | `210.2 / 224.6 / 227.0 / 228.4` |
+| `runs/vits16_100ep_multicrop_active` | ✓ (prog `1024→512→256, w=0.75`) | Diff (`α=0.25`) | `65.59 / 65.69` | `70.46 / 70.37` | `71.81 / 71.63` | `72.29 / 72.12` | `72.36 / 72.23` | `208.6 / 232.0 / 235.7 / 236.1` |
+| **`runs/vits16_100ep_patch_within`** *(Gate B)* | ✓ (prog `1024→512→256, w=0.75`) | Patch Within (`K≤8k, random`) | **`66.53 / 66.65`** | **`71.12 / 71.05`** | **`72.56 / 72.54`** | **`73.06 / 72.88`** | **`73.14 / 73.06`** | **`216.0 / 231.6 / 233.5 / 232.7`** |
 
 - **Gate A Verdict**: **Drop Teacher Diffusion.** Standalone Diffusion degrades k-NN monotonically across all Scales (`-0.33` to `-0.64 pts`), while Coarse-to-Fine Memory Routing drives the entire accuracy gain (`+0.48 / +0.62` flat; `+0.52 / +0.64` progressive even while overcoming Diffusion's drag).
+- **Gate B Verdict (`4643248`, `1d 21h 51m`)**: **PASS on global k-NN** (dense/DAVIS eval pending `suite_p_within`). Compact Patch Memory (`K_patch = [2048, 2048, 4096, 8192]`, zero trainable prototype params) jumps `+0.82 / +0.85 pts` over `[CLS]` Routed and `+1.30 / +1.47 pts` over Within-Only at Scale 384 (`73.14 / 73.06%`), with Scale 8/16 20-NN at `25.96%` / **`55.25%`** (`+1.58` over `active`). Ep-100 Patch Memory Bank rank: `35.7 / 31.8 / 51.4 / 72.7` (`/256`, `mean_cos=+0.071 / +0.039 / +0.008 / +0.004`, collapse-free).
 
 ### 2. Two-View (`2G + 0L`, `K = [4k, 8k, 16k, 32k]`, `N_b = [1k, 2k, 4k, 8k]`) — Early Ablation
 
@@ -72,11 +74,11 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ---
 
-## Active Fox Slurm Queue (as of 2026-12-24 10:15, 3 / 3 Cap)
+## Active Fox Slurm Queue (as of 2026-12-25 14:25, 3 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4643248` | `vits_p_within` | `accel_long` / `4× A100 80GB` (`gpu-8`) | **RUNNING** (Ep 64/100, ~15h left) | `scripts/sbatch_vits_100ep_patch_within.sh` → `runs/vits16_100ep_patch_within` |
+| `4654977` | `vits_p_routed` | `accel_long` / `4× A100 80GB` | **PENDING** (`2-12:00:00`, Gate C) | `scripts/sbatch_vits_100ep_patch_routed.sh` → `runs/vits16_100ep_patch_routed` |
 | `4652228` | `lin_routed` | `accel` / `2× A100` | **PENDING** (`4:00:00`, Ep 91→100) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_multicrop_routed/linear_eval` |
 | `4652229` | `suite_within` | `accel` / `1× A100` | **PENDING** (`2:00:00`, 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop/eval_suite` |
 
@@ -85,9 +87,8 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 ## Phase 1 Ablation Queue (ADR-0006 Gates)
 
 1. **Gate A (Teacher Diffusion)**: **DONE → DROP Teacher Diffusion.**
-2. **Gate B (Compact Patch Memory Within-Only)**: **RUNNING** (`4643248` `vits_p_within`: Prog. 4× `[CLS]` Routing + `CyclicMask` + `K_patch = [2048, 2048, 4096, 8192]`, `random` enqueue, Teacher Diffusion off).
-   - *Ep-64 Bank Rank check*: `[CLS]` banks `204.7 / 223.9 / 227.6 / 224.8` (`/256`, `mean_cos=+0.0003–0.0006`); Patch banks `48.2 / 39.0 / 51.1 / 69.8` (`/256`, `mean_cos=+0.0023–0.0130`, collapse-free).
-3. **Gate C (Coarse-to-Fine Patch Routing & Curation)**: Ready in `scripts/sbatch_vits_100ep_patch_routed.sh` (`--patch_cross_memory_mode routed`, `--patch_routed_topk 256 128 64`), plus optional `--patch_enqueue_mode attn_salient` ablation if Gate B/C pass.
+2. **Gate B (Compact Patch Memory Within-Only)**: **DONE → PASS on global k-NN (`73.14 / 73.06%`)** (`4643248` `vits_p_within` completed cleanly; dense/DAVIS eval queued next via `suite_p_within`).
+3. **Gate C (Coarse-to-Fine Patch Routing & Curation)**: **QUEUED** (`4654977` `vits_p_routed`: adds `--patch_cross_memory_mode routed`, `--patch_routed_topk 256 128 64`, `--patch_cross_memory_weight 0.5` with `random` enqueue to isolate Patch Routing), plus optional `--patch_enqueue_mode attn_salient` ablation next.
 4. **Gate D (Equal-Compute Franca Baseline)**: Ready in `scripts/sbatch_vits_100ep_franca.sh` (`--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
 5. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): run across `multicrop`, `multicrop_routed`, `multicrop_active`, `vits_p_within`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
 6. **Phase 2 (Only after Phase 1 locks final architecture)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
@@ -98,12 +99,13 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 1. **After `suite_within` (`4652229`) finishes (~45 min)**:
    - Record `runs/vits16_100ep_multicrop/eval_suite/` results (k-NN `8..384`, retrieval, token norms, RankMe, and DAVIS 2017 VOS) in this file.
+   - Immediately submit `suite_p_within` into the freed slot to complete Gate B's dense evaluation (DAVIS 2017 VOS + retrieval + token norms):
+     `sbatch --job-name=suite_p_within scripts/sbatch_eval_suite.sh runs/vits16_100ep_patch_within/checkpoint0099.pth runs/vits16_100ep_patch_within/eval_suite`
 2. **After `lin_routed` (`4652228`) finishes (~2.5h)**:
    - Record final Ep-100 linear probe Top-1 from `runs/vits16_100ep_multicrop_routed/linear_eval/linear_log.txt`.
    - Submit `suite_routed` **with** `linear_checkpoint.pth` so we get all 4 parts + zero-cost OOD (IN-A / IN-R) in one job:
      `sbatch --job-name=suite_routed scripts/sbatch_eval_suite.sh runs/vits16_100ep_multicrop_routed/checkpoint0099.pth runs/vits16_100ep_multicrop_routed/eval_suite runs/vits16_100ep_multicrop_routed/linear_eval/linear_checkpoint.pth`
    - *(Optional)* Run `eval_davis.py` on `runs/vits16_100ep_multicrop_active/checkpoint0099.pth` since `suite_active` (`4632958`) completed before DAVIS 2017 was added as step 4.
-3. **After `vits_p_within` (`4643248`) finishes (~15h)**:
-   - Inspect `runs/vits16_100ep_patch_within/knn_eval.txt` and run `python scripts/inspect_bank_rank.py runs/vits16_100ep_patch_within/checkpoint0099.pth`.
-   - Submit `sbatch --job-name=suite_p_within scripts/sbatch_eval_suite.sh runs/vits16_100ep_patch_within/checkpoint0099.pth runs/vits16_100ep_patch_within/eval_suite` to decide **Gate B** (compare global + DAVIS 2017 VOS + token norms vs `multicrop` and `multicrop_routed`).
-   - Launch **Gate C** (`sbatch scripts/sbatch_vits_100ep_patch_routed.sh`) and **Gate D** (`sbatch scripts/sbatch_vits_100ep_franca.sh`) as 4-GPU slots open (always respecting the 3-job cap).
+3. **After `vits_p_routed` (`4654977`) finishes**:
+   - Inspect `runs/vits16_100ep_patch_routed/knn_eval.txt`, run `scripts/inspect_bank_rank.py`, and run `sbatch_eval_suite.sh` to decide **Gate C** (and optionally ablate `--patch_enqueue_mode attn_salient`).
+   - Launch **Gate D** (`sbatch scripts/sbatch_vits_100ep_franca.sh`) when a 4-GPU slot opens.
