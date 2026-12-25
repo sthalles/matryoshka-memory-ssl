@@ -5,8 +5,8 @@
 #   - [CLS] FIFO Memory [8k, 16k, 32k, 65k], Memory Blocks [2k, 4k, 8k, 16k], Routing [1024, 512, 256], w=0.75
 #   - Compact Patch FIFO Memory [2k, 2k, 4k, 8k], Memory Blocks [512, 512, 1024, 2048], w=1.0, random enqueue
 # DINOv3 backbone & optimization upgrades retained from DINOv3:
-#   - RoPE 2D, LayerScale 1e-5, layerwise LR decay 0.9, patch_embed_lr_mult 0.2, KoLeo 0.1, bf16 FSDP2.
-#   (Override `dino.koleo_loss_weight=0.0` if testing pure zero-KoLeo.)
+#   - RoPE 2D, LayerScale 1e-5, layerwise LR decay 0.9, patch_embed_lr_mult 0.2, bf16 FSDP2.
+#   - KoLeo disabled (0.0) to match Fox vits_p_within apples-to-apples.
 
 MODEL:
   META_ARCHITECTURE: MatryoshkaMetaArch
@@ -46,7 +46,7 @@ patch_memory:
 dino:
   loss_weight: 1.0
   global_ignore_diagonal: true
-  koleo_loss_weight: 0.1
+  koleo_loss_weight: 0.0
   koleo_loss_distributed: false
   koleo_topk: 1
 

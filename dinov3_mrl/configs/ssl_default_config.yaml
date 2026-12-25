@@ -58,7 +58,7 @@ patch_memory:
 dino:
   loss_weight: 1.0
   global_ignore_diagonal: true
-  koleo_loss_weight: 0.1
+  koleo_loss_weight: 0.0
   koleo_loss_distributed: false
   koleo_topk: 1
   koleo_distributed_loss_group_size: null
