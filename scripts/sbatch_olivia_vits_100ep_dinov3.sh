@@ -41,11 +41,17 @@ export BS_PER_GPU=$((GLOBAL_BS / NPROC))
 export NUM_WORKERS=$(( ${SLURM_CPUS_PER_TASK:-36} / NPROC - 4 ))
 if [ "${NUM_WORKERS}" -lt 8 ]; then export NUM_WORKERS=8; fi
 
+export EXTRA_AC=""
+if [ "${BS_PER_GPU}" -gt 256 ]; then
+  # Selective AC saves matmuls/attention and keeps 2x GH200 (bs=512/GPU) comfortably inside 95 GiB VRAM.
+  export EXTRA_AC="train.checkpointing=true train.checkpointing_full=false"
+fi
+
 export EXTRA_ARGS="$*"
 
 mkdir -p "${OUT_DIR}" "${PERSIST_DIR}"
 
-echo "=== Olivia DINOv3 Matryoshka: ${RUN_NAME} | GPUs=${NPROC}x GH200 | BS=${BS_PER_GPU}x${NPROC}=${GLOBAL_BS} ==="
+echo "=== Olivia DINOv3 Matryoshka: ${RUN_NAME} | GPUs=${NPROC}x GH200 | BS=${BS_PER_GPU}x${NPROC}=${GLOBAL_BS} | AC=[${EXTRA_AC}] ==="
 echo "    Config=${CONFIG_FILE} | ScratchOut=${OUT_DIR} | Persist=${PERSIST_DIR} | Node=$(hostname) | JobID=${SLURM_JOB_ID}"
 
 srun apptainer exec --nv \
@@ -70,6 +76,7 @@ srun apptainer exec --nv \
     fi
 
     export PYTHONPATH="${CONTAINER_MOUNT_POINT}:${HOME}/.local/lib/python3.12/site-packages:${PYTHONPATH:-}"
+    export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
     export OMP_NUM_THREADS=1
 
     pick_free_port() {
@@ -92,6 +99,7 @@ srun apptainer exec --nv \
       "train.batch_size_per_gpu=${BS_PER_GPU}" \
       "train.num_workers=${NUM_WORKERS}" \
       "train.compile=true" \
+      ${EXTRA_AC} \
       ${EXTRA_ARGS} \
       2>&1 | tee -a "${OUT_DIR}/train.log"
 

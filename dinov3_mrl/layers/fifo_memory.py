@@ -120,11 +120,12 @@ def _cross_view_ce_from_probs(
     total = student_views[0].new_tensor(0.0, dtype=torch.float32)
     count = 0
     for i, s_logits in enumerate(student_views):
-        log_p = F.log_softmax(s_logits.float(), dim=-1)
+        c_dim = s_logits.shape[-1]
+        s_flat = s_logits.float().reshape(-1, c_dim)
         for j, t_prob in enumerate(teacher_probs):
             if ignore_diagonal and i == j:
                 continue
-            total = total + torch.sum(-t_prob * log_p, dim=-1).mean()
+            total = total + F.cross_entropy(s_flat, t_prob.reshape(-1, c_dim))
             count += 1
     return total / max(count, 1)
 
@@ -214,15 +215,22 @@ class MultiScaleGlobalMemory(nn.Module):
     ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor, list[torch.Tensor]]:
         num_scales = len(self.scales)
         device = student_embs_per_scale[0].device
+        do_route = self.cross_memory_mode == "routed" and num_scales >= 2
 
-        ptrs_before: list[int] = []
-        s_logits_list: list[torch.Tensor] = []
-        t_logits_list: list[torch.Tensor] = []
         within_per_scale: list[torch.Tensor] = []
+        zero = student_embs_per_scale[0].new_tensor(0.0, dtype=torch.float32)
+        cross_per_scale: list[torch.Tensor] = [zero]
+
+        prev_ptr = 0
+        prev_k = 0
+        prev_route_scores: torch.Tensor | None = None
 
         for s_idx in range(num_scales):
             bank = self.banks[s_idx]
-            ptrs_before.append(bank.ptr)
+            ptr_before = bank.ptr
+            k_size = self.memory_sizes[s_idx]
+            nb = self.block_sizes[s_idx]
+            n_blocks = k_size // nb
 
             s_logits = bank(student_embs_per_scale[s_idx]).float() / self.student_temp
             with torch.no_grad():
@@ -231,61 +239,58 @@ class MultiScaleGlobalMemory(nn.Module):
                     t_enq = teacher_embs_per_scale[s_idx].detach().chunk(n_teacher_crops)[1]
                     bank.update_queue(t_enq)
 
-            s_logits_list.append(s_logits)
-            t_logits_list.append(t_logits)
-
-            k_size = self.memory_sizes[s_idx]
-            nb = self.block_sizes[s_idx]
-            n_blocks = k_size // nb
+            # 1. Within-Memory Loss: stochastic Memory Blocks (compute & free teacher probs immediately)
             perm = torch.randperm(k_size, device=device)
-
+            with torch.no_grad():
+                t_probs = [
+                    F.softmax(v[:, perm].view(v.shape[0], n_blocks, nb), dim=-1)
+                    for v in t_logits.chunk(n_teacher_crops)
+                ]
             s_views = [v[:, perm].view(v.shape[0], n_blocks, nb) for v in s_logits.chunk(n_student_crops)]
-            t_probs = [
-                F.softmax(v[:, perm].view(v.shape[0], n_blocks, nb), dim=-1)
-                for v in t_logits.chunk(n_teacher_crops)
-            ]
             within_per_scale.append(
                 _cross_view_ce_from_probs(s_views, t_probs, ignore_diagonal=self.ignore_diagonal)
             )
+            del s_views, t_probs
+
+            # 2. Coarse-to-Fine Memory Routing from Scale s_idx - 1 -> Scale s_idx
+            if do_route and s_idx > 0 and prev_route_scores is not None:
+                topk_r = min(self.routed_topks[s_idx - 1], prev_k, k_size)
+                with torch.no_grad():
+                    if prev_k <= k_size:
+                        top_slots_prev = prev_route_scores.topk(topk_r, dim=-1, largest=True, sorted=False).indices
+                        routed_slots = map_slots_between_banks(top_slots_prev, prev_ptr, prev_k, ptr_before, k_size)
+                    else:
+                        recency = torch.arange(k_size, device=device)
+                        shared_prev = recency_aligned_slot_ids(prev_ptr, prev_k, recency)
+                        shared_curr = recency_aligned_slot_ids(ptr_before, k_size, recency)
+                        top_rel = prev_route_scores[:, shared_prev].topk(topk_r, dim=-1, largest=True, sorted=False).indices
+                        routed_slots = shared_curr[top_rel]
+                    t_routed_probs = [
+                        F.softmax(torch.gather(tv, dim=1, index=routed_slots), dim=-1)
+                        for tv in t_logits.chunk(n_teacher_crops)
+                    ]
+                s_routed_views = [
+                    torch.gather(sv, dim=1, index=routed_slots)
+                    for sv in s_logits.chunk(n_student_crops)
+                ]
+                cross_per_scale.append(
+                    _cross_view_ce_from_probs(s_routed_views, t_routed_probs, ignore_diagonal=self.ignore_diagonal)
+                )
+                del s_routed_views, t_routed_probs, routed_slots
+
+            # Retain only the coarse averaged teacher scores for the next Scale transition
+            if do_route and s_idx < num_scales - 1:
+                with torch.no_grad():
+                    prev_route_scores = sum(t_logits.chunk(n_teacher_crops)) / float(n_teacher_crops)
+                prev_ptr = ptr_before
+                prev_k = k_size
+            else:
+                prev_route_scores = None
+            del s_logits, t_logits
 
         within_loss = sum(within_per_scale) / num_scales
-
-        zero = within_loss.new_tensor(0.0, dtype=torch.float32)
-        if self.cross_memory_mode == "none" or num_scales < 2:
+        if not do_route:
             return within_loss, within_per_scale, zero, [zero for _ in range(num_scales)]
-
-        cross_per_scale: list[torch.Tensor] = [zero]
-        for s_idx in range(1, num_scales):
-            k_prev = self.memory_sizes[s_idx - 1]
-            k_curr = self.memory_sizes[s_idx]
-            topk_r = min(self.routed_topks[s_idx - 1], k_prev, k_curr)
-
-            with torch.no_grad():
-                t_prev_views = t_logits_list[s_idx - 1].detach().chunk(n_teacher_crops)
-                route_scores = sum(t_prev_views) / float(n_teacher_crops)
-                if k_prev <= k_curr:
-                    top_slots_prev = route_scores.topk(topk_r, dim=-1, largest=True, sorted=False).indices
-                    routed_slots = map_slots_between_banks(
-                        top_slots_prev, ptrs_before[s_idx - 1], k_prev, ptrs_before[s_idx], k_curr
-                    )
-                else:
-                    recency = torch.arange(k_curr, device=device)
-                    shared_prev = recency_aligned_slot_ids(ptrs_before[s_idx - 1], k_prev, recency)
-                    shared_curr = recency_aligned_slot_ids(ptrs_before[s_idx], k_curr, recency)
-                    top_rel = route_scores[:, shared_prev].topk(topk_r, dim=-1, largest=True, sorted=False).indices
-                    routed_slots = shared_curr[top_rel]
-
-            s_routed_views = [
-                torch.gather(sv, dim=1, index=routed_slots)
-                for sv in s_logits_list[s_idx].chunk(n_student_crops)
-            ]
-            t_routed_probs = [
-                F.softmax(torch.gather(tv, dim=1, index=routed_slots), dim=-1)
-                for tv in t_logits_list[s_idx].detach().chunk(n_teacher_crops)
-            ]
-            cross_per_scale.append(
-                _cross_view_ce_from_probs(s_routed_views, t_routed_probs, ignore_diagonal=self.ignore_diagonal)
-            )
 
         cross_loss = sum(cross_per_scale[1:]) / max(1, num_scales - 1)
         return within_loss, within_per_scale, cross_loss, cross_per_scale
@@ -347,64 +352,72 @@ class MultiScalePatchMemory(nn.Module):
     ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor, list[torch.Tensor]]:
         num_scales = len(self.scales)
         device = s_masked_embs_per_scale[0].device
+        do_route = self.cross_memory_mode == "routed" and num_scales >= 2
 
-        ptrs_before: list[int] = []
-        s_logits_list: list[torch.Tensor] = []
-        t_logits_list: list[torch.Tensor] = []
         within_per_scale: list[torch.Tensor] = []
+        zero = s_masked_embs_per_scale[0].new_tensor(0.0, dtype=torch.float32)
+        routed_per_scale: list[torch.Tensor] = [zero]
+
+        prev_ptr = 0
+        prev_k = 0
+        prev_coarse_slots: torch.Tensor | None = None
 
         for s_idx in range(num_scales):
             bank = self.banks[s_idx]
-            ptrs_before.append(bank.ptr)
-
-            s_logits = bank(s_masked_embs_per_scale[s_idx]).float() / self.student_temp
-            with torch.no_grad():
-                t_logits = bank(t_masked_embs_per_scale[s_idx].detach()).float() / float(teacher_temp)
-                if update_memory:
-                    bank.update_queue(t_enq_embs_per_scale[s_idx].detach())
-
-            s_logits_list.append(s_logits)
-            t_logits_list.append(t_logits)
-
+            ptr_before = bank.ptr
             k_size = self.memory_sizes[s_idx]
             nb = self.block_sizes[s_idx]
             n_blocks = k_size // nb
+
+            queue_snap = bank.queue.clone().detach()
+            s_emb = s_masked_embs_per_scale[s_idx]
+            t_emb = t_masked_embs_per_scale[s_idx].detach()
+            if update_memory:
+                bank.update_queue(t_enq_embs_per_scale[s_idx].detach())
+
+            # 1. Within-Memory Loss: compute block-by-block with fused cross_entropy to avoid
+            #    materializing 4x giant [M, K_patch] fp32 copies simultaneously on large batches.
             perm = torch.randperm(k_size, device=device)
-            s_perm = s_logits[:, perm].view(s_logits.shape[0], n_blocks, nb)
-            t_perm = t_logits[:, perm].view(t_logits.shape[0], n_blocks, nb)
-            t_probs = F.softmax(t_perm, dim=-1)
-            s_log_probs = F.log_softmax(s_perm, dim=-1)
-            within_per_scale.append(torch.sum(-t_probs * s_log_probs, dim=-1).mean())
+            scale_within = zero
+            for b in range(n_blocks):
+                blk_idx = perm[b * nb : (b + 1) * nb]
+                q_blk = queue_snap[:, blk_idx]
+                s_blk = (s_emb @ q_blk.to(s_emb.dtype)).float() / self.student_temp
+                with torch.no_grad():
+                    t_blk = (t_emb @ q_blk.to(t_emb.dtype)).float() / float(teacher_temp)
+                    t_prob = F.softmax(t_blk, dim=-1)
+                scale_within = scale_within + F.cross_entropy(s_blk, t_prob)
+            within_per_scale.append(scale_within / float(n_blocks))
+
+            # 2. Coarse-to-Fine Patch Routing from Scale s_idx - 1 -> Scale s_idx
+            if do_route and s_idx > 0 and prev_coarse_slots is not None:
+                with torch.no_grad():
+                    fine_slots = map_slots_between_banks(prev_coarse_slots, prev_ptr, prev_k, ptr_before, k_size)
+                    t_full = (t_emb @ queue_snap.to(t_emb.dtype)).float() / float(teacher_temp)
+                    t_prob = F.softmax(torch.gather(t_full, dim=1, index=fine_slots), dim=-1)
+                s_full = (s_emb @ queue_snap.to(s_emb.dtype)).float() / self.student_temp
+                s_routed = torch.gather(s_full, dim=1, index=fine_slots)
+                routed_per_scale.append(F.cross_entropy(s_routed, t_prob))
+                del s_full, s_routed, t_prob, fine_slots
+            else:
+                t_full = None
+
+            # Extract compact coarse top-k slot indices for next Scale transition, then free t_full
+            if do_route and s_idx < num_scales - 1:
+                topk = min(self.routed_topks[s_idx], k_size, self.memory_sizes[s_idx + 1])
+                with torch.no_grad():
+                    if t_full is None:
+                        t_full = (t_emb @ queue_snap.to(t_emb.dtype)).float() / float(teacher_temp)
+                    prev_coarse_slots = torch.topk(t_full, k=topk, dim=-1, largest=True, sorted=False).indices
+                prev_ptr = ptr_before
+                prev_k = k_size
+            else:
+                prev_coarse_slots = None
+            del t_full, queue_snap
 
         within_loss = sum(within_per_scale) / num_scales
-
-        zero = within_loss.new_tensor(0.0, dtype=torch.float32)
-        if self.cross_memory_mode == "none" or num_scales < 2:
+        if not do_route:
             return within_loss, within_per_scale, zero, [zero for _ in range(num_scales)]
-
-        routed_per_scale: list[torch.Tensor] = [zero]
-        for s_idx in range(1, num_scales):
-            k_coarse = self.memory_sizes[s_idx - 1]
-            k_fine = self.memory_sizes[s_idx]
-            topk = min(self.routed_topks[s_idx - 1], k_coarse, k_fine)
-
-            with torch.no_grad():
-                coarse_slots = torch.topk(
-                    t_logits_list[s_idx - 1].detach().float(),
-                    k=topk,
-                    dim=-1,
-                    largest=True,
-                    sorted=False,
-                ).indices
-                fine_slots = map_slots_between_banks(
-                    coarse_slots, ptrs_before[s_idx - 1], k_coarse, ptrs_before[s_idx], k_fine
-                )
-
-            s_routed = torch.gather(s_logits_list[s_idx], dim=1, index=fine_slots)
-            t_routed = torch.gather(t_logits_list[s_idx].detach(), dim=1, index=fine_slots)
-            t_probs = F.softmax(t_routed, dim=-1)
-            s_log_probs = F.log_softmax(s_routed, dim=-1)
-            routed_per_scale.append(torch.sum(-t_probs * s_log_probs, dim=-1).mean())
 
         routed_loss = sum(routed_per_scale[1:]) / max(1, num_scales - 1)
         return within_loss, within_per_scale, routed_loss, routed_per_scale
