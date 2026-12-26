@@ -12,7 +12,7 @@
 #SBATCH --gpus-per-node=2
 #SBATCH --cpus-per-task=36
 #SBATCH --mem=240G
-#SBATCH --time=1-12:00:00
+#SBATCH --time=2-00:00:00
 #SBATCH --output=/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/slurm-%x-%j.out
 
 set -euo pipefail
