@@ -56,11 +56,11 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 - **Verdict**: Naive Cross-Memory Consensus hurts monotonically with Scale (`-1.56 pts` at Scale 384) and compresses upper-Scale rank (`177 → 149`). Keep as negative ablation in paper.
 
-### 3. Linear Probing (In Progress)
+### 3. Linear Probing
 
-- `runs/vits16_100ep_multicrop_routed/linear_eval` (5-head Matryoshka probe, `global_bs=256`, 100 ep):
-  - Best Top-1 through **Epoch 90 / 100** (job `4632917` timed out at 12h; resuming Ep 91→100 in job `4652228`):
-    - `scale_64`: **`69.13%`** | `scale_128`: **`72.08%`** | `scale_256`: **`73.70%`** | `scale_384`: **`74.52%`** | `dino_4blk` (1536-d): **`75.19%`**
+- `runs/vits16_100ep_multicrop_routed/linear_eval` (5-head Matryoshka probe, `global_bs=256`, 100 ep; **COMPLETED** via `4632917` + resume `4652228`):
+  - Final best Top-1 across 100 epochs:
+    - `scale_64`: **`69.17%`** | `scale_128`: **`72.12%`** | `scale_256`: **`73.72%`** | `scale_384`: **`74.54%`** | `dino_4blk` (1536-d): **`75.19%`**
 
 ### 4. Fast Downstream Eval Suite (`eval_suite`)
 
@@ -71,45 +71,52 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
     - $\mathcal{R}$Paris6k: `64`: `53.14 / 26.95%` → `384`: `56.29 / 29.93%` (`mP@10=93.29%`); 2-Stage `64→384 (M=500)`: `55.74 / 29.55%`; `128→384 (M=500)`: `56.17 / 29.83%`.
   - **Layer-Wise Token Norms (5k IN-1K val)**: **`0.00%` outliers (`>3× med`)** across Layers 2–11; Layer-11 `mean(max_norm)=12.02`.
   - **Val `[CLS]` RankMe**: `64`: `57.0/64 (89.0%)` | `128`: `87.3/128 (68.2%)` | `256`: `114.8/256 (44.8%)` | `384`: `129.5/384 (33.7%)`.
-  - **Multi-Scale Dense VOS (DAVIS 2017 val $\mathcal{J}_m$)**: `64`: `57.83%` | `128`: `59.10%` | `256`: `59.48%` | `384`: **`59.73%`** *(first Patch-Free baseline for Gate B dense comparison)*.
+  - **Multi-Scale Dense VOS (DAVIS 2017 val $\mathcal{J}_m$)**: `64`: `57.83%` | `128`: `59.10%` | `256`: `59.48%` | `384`: `59.73%`.
 - **`runs/vits16_100ep_multicrop_active/eval_suite`** (job `4632958`, COMPLETED in `41m 17s`; ran before DAVIS 2017 was added as step 4):
   - **Extreme-Low-Dim k-NN (20-NN Top-1)**: `8`: `25.58%` | `16`: `53.67%` | `32`: `65.69%` | `64`: `70.46%` | `128`: `71.81%` | `256`: `72.29%` | `384`: `72.36%`.
   - **Retrieval (`imsize=512`, Med / Hard mAP)**:
     - $\mathcal{R}$Oxford5k: `64`: `25.19 / 7.38%` → `384`: **`28.45 / 8.19%`** (`+1.64 / +1.08` over Within-Only!); 2-Stage `64→384 (M=200)`: **`28.29 / 8.05%`** (99.4% of full); `128→384 (M=100)`: **`28.43 / 8.20%`** (100% lossless).
-    - $\mathcal{R}$Paris6k: `64`: `52.30 / 25.24%` → `384`: **`56.28 / 29.53%`** (`mP@10=94.14%`); 2-Stage `64→384 (M=500)`: **`55.39 / 28.82%`**; `128→384 (M=500)`: **`56.18 / 29.46%`**.
+    - $\mathcal{R}$Paris6k: `64`: `52.30 / 25.24%` → `384`: `56.28 / 29.53%` (`mP@10=94.14%`); 2-Stage `64→384 (M=500)`: `55.39 / 28.82%`; `128→384 (M=500)`: `56.18 / 29.46%`.
   - **Layer-Wise Token Norms (Franca Fig. 10, 5k IN-1K val)**: **`0.00%` outliers (`>3× med`)** across Layers 2–11; Layer-11 `mean(max_norm)=12.07` (artifact-free without registers).
   - **Val `[CLS]` RankMe**: `64`: `57.5/64 (89.9%)` | `128`: `94.1/128 (73.5%)` | `256`: `125.0/256 (48.8%)` | `384`: **`140.9/384 (36.7%)`** (`+11.4` over Within-Only).
+- **`runs/vits16_100ep_patch_within/eval_suite`** (`Gate B: Patch-Within`; job `4656057`, **COMPLETED** in `55m 13s`, 4-part + DAVIS 2017):
+  - **Extreme-Low-Dim k-NN (10 / 20-NN Top-1)**: `8`: `24.22 / 25.96%` | `16`: `54.77 / 55.25%` | `32`: `66.53 / 66.65%` | `64`: `71.12 / 71.05%` | `128`: `72.56 / 72.54%` | `256`: `73.06 / 72.88%` | `384`: **`73.14 / 73.06%`**.
+  - **Retrieval (`imsize=512`, Med / Hard mAP)**:
+    - $\mathcal{R}$Oxford5k: `64`: **`26.24 / 7.80%`** *(best 64-d across all runs! `+2.85 / +1.33` over Within-Only)* → `384`: `27.87 / 8.08%` (`mP@10=43.57% / 14.29%`); 2-Stage `64→384 (M=500)`: `27.79 / 8.05%`; `128→384 (M=500)`: `27.85 / 8.06%`.
+    - $\mathcal{R}$Paris6k: `64`: **`54.86 / 28.51%`** → `384`: **`58.24 / 32.17%`** (`+1.95 / +2.24` over Within-Only, `+1.96 / +2.64` over Routed+Diff!); 2-Stage `64→384 (M=500)`: `57.34 / 31.45%`; `128→384 (M=500)`: **`58.08 / 32.04%`** (`99.7%` of full).
+  - **Layer-Wise Token Norms (5k IN-1K val)**: **`0.00%` outliers (`>3× med`)** across **ALL 12 layers (Layers 0–11)**; Layer-11 `mean(max_norm)=13.98`.
+  - **Val `[CLS]` RankMe**: `64`: `55.4/64 (86.5%)` | `128`: `89.1/128 (69.6%)` | `256`: `116.3/256 (45.4%)` | `384`: `131.0/384 (34.1%)`.
+  - **Multi-Scale Dense VOS (DAVIS 2017 val $\mathcal{J}_m$)**: `64`: `57.50%` | `128`: **`60.14%`** (`+1.04`) | `256`: **`60.81%`** (`+1.33`) | `384`: **`60.94%`** (**`+1.21` over Within-Only!** → **Gate B FULL PASS**).
 
 ---
 
-## Active Fox Slurm Queue (as of 2026-12-26 07:18, 3 / 3 Cap)
+## Active Fox Slurm Queue (as of 2026-12-26 23:00, 3 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4654977` | `vits_p_routed` | `accel_long` / `4× A100 80GB` | **PENDING** (`2-12:00:00`, Gate C) | `scripts/sbatch_vits_100ep_patch_routed.sh` → `runs/vits16_100ep_patch_routed` |
-| `4652228` | `lin_routed` | `accel` / `2× A100` | **PENDING** (`4:00:00`, Ep 91→100, est. `14:54 CET`) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_multicrop_routed/linear_eval` |
-| `4656057` | `suite_p_within` | `accel` / `1× A100` | **PENDING** (`2:00:00`, Gate B 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_patch_within/eval_suite` |
+| `4656910` | `suite_routed` | `accel` / `1× A100` | **PENDING** (`2:00:00`, 4-part + DAVIS + OOD IN-A/IN-R) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop_routed/eval_suite` |
+| `4654977` | `vits_p_routed` | `accel_long` / `4× A100 80GB` | **PENDING** (`2-12:00:00`, Gate C, est. `2027-01-01`) | `scripts/sbatch_vits_100ep_patch_routed.sh` → `runs/vits16_100ep_patch_routed` |
+| `4656911` | `vits_franca` | `accel_long` / `4× A100 80GB` | **PENDING** (`2-12:00:00`, Gate D equal-compute Franca) | `scripts/sbatch_vits_100ep_franca.sh` → `runs/vits16_100ep_franca` |
 
 ## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
 
-- **Remote repo**: `/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl` (branch `feat/dinov3-backbone` @ `5c71bb1`; `main` untouched)
+- **Remote repo**: `/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl` (branch `feat/dinov3-backbone` @ `524be3c`; `main` untouched)
 - **SSH socket**: `ssh -MNf -o ControlMaster=yes -o ControlPath=~/.ssh/olivia-ctrl -o ControlPersist=4h -o ServerAliveInterval=30 thalva@olivia.sigma2.no`
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `3450305` | `mrl_d3_smoke` | `accel` / `2× GH200 95GB` | **PENDING** (`00:15:00`, 60-step smoke + DCP resume + eval load, selective AC) | `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/smoke_test.sbatch` |
-| `3450304` | `mrl_d3_vits` | `accel` / `2× GH200 95GB` | **PENDING** (`1-12:00:00`, `bs=512/GPU`, `2G+8L`, KoLeo `0.0`, selective AC; replaced `3442434` after OOM fix) | `scripts/sbatch_olivia_vits_100ep_dinov3.sh` → `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/vits16_100ep_dinov3_patch_within` (persists final ckpt & `knn_eval.txt` to `runs/vits16_100ep_dinov3_patch_within`) |
+| `3450304` | `mrl_d3_vits` | `accel` / `2× GH200 95GB` | **RUNNING** (`gpu-1-55`, `2-00:00:00`, `18.7 GiB` peak VRAM, iter `1.9k/125.1k`, smoke `3450305` PASSED 100%) | `scripts/sbatch_olivia_vits_100ep_dinov3.sh` → `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/vits16_100ep_dinov3_patch_within` (persists final ckpt & `knn_eval.txt` to `runs/vits16_100ep_dinov3_patch_within`) |
 
 ---
 
 ## Phase 1 Ablation Queue (ADR-0006 Gates)
 
 1. **Gate A (Teacher Diffusion)**: **DONE → DROP Teacher Diffusion.**
-2. **Gate B (Compact Patch Memory Within-Only)**: **DONE on global k-NN (`73.14 / 73.06%`)** (`4643248` `vits_p_within`); dense/DAVIS eval **QUEUED** (`4656057` `suite_p_within`).
+2. **Gate B (Compact Patch Memory Within-Only)**: **FULL PASS** (`4643248` + `4656057` `suite_p_within`: **`73.14 / 73.06%`** IN-1K k-NN `+1.30`, **`60.94%`** DAVIS 2017 VOS `+1.21`, **`58.24 / 32.17%`** $\mathcal{R}$Paris6k `+1.95/+2.24`, **`0.00%`** token-norm outliers across all 12 layers).
 3. **Gate C (Coarse-to-Fine Patch Routing & Curation)**: **QUEUED** (`4654977` `vits_p_routed`: adds `--patch_cross_memory_mode routed`, `--patch_routed_topk 256 128 64`, `--patch_cross_memory_weight 0.5` with `random` enqueue to isolate Patch Routing), plus optional `--patch_enqueue_mode attn_salient` ablation next.
-4. **Gate D (Equal-Compute Franca Baseline)**: Ready in `scripts/sbatch_vits_100ep_franca.sh` (`--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
-5. **DINOv3 Backbone Control (`feat/dinov3-backbone`)**: **QUEUED on Olivia** (`3450304` + smoke `3450305`, exact `vits_p_within` memory/loss recipe on DINOv3 RoPE + LayerScale + FSDP2 `bf16` + `2G+8L` + KoLeo `0.0` + selective AC); compare `8..384` k-NN directly against Fox `vits_p_within` (`73.14 / 73.06%`).
-6. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): `multicrop` (`4652229`) & `multicrop_active` (`4632958`, pre-DAVIS) done; `vits_p_within` (`4656057`) queued; next: `multicrop_routed`, `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
+4. **Gate D (Equal-Compute Franca Baseline)**: **QUEUED** (`4656911` `vits_franca`: `--ssl_objective franca_mrl`, copied `MRLDINOHead + MRLDINOLoss`, `global_bs=1024`, 4× A100 80GB).
+5. **DINOv3 Backbone Control (`feat/dinov3-backbone`)**: **RUNNING on Olivia** (`3450304`, exact `vits_p_within` memory/loss recipe on DINOv3 RoPE + LayerScale + FSDP2 `bf16` + `2G+8L` + KoLeo `0.0` + selective AC); compare `8..384` k-NN directly against Fox `vits_p_within` (`73.14 / 73.06%`).
+6. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh` — low-dim k-NN `8..384`, $\mathcal{R}$Oxford5k/$\mathcal{R}$Paris6k + 2-stage retrieval, token norms + RankMe + OOD IN-A/IN-R, DAVIS 2017 multi-Scale VOS): `multicrop` (`4652229`), `multicrop_active` (`4632958`, pre-DAVIS), and `vits_p_within` (`4656057`) done; `multicrop_routed` (`4656910`, incl. OOD IN-A/IN-R) queued; next: `vits_p_routed`, `vits_franca`, and user's pretrained MaSSL checkpoint.
 7. **Phase 2 (Only after Phase 1 locks final architecture)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
 
 ### Planned Follow-Up Ablations (Patch Memory Turnover & Capacity)
@@ -123,13 +130,11 @@ Motivated by the Ep-100 `vits_p_within` Patch Memory Bank effective rank (`35.7 
 
 ## Immediate Next Actions (When Current Queue Finishes)
 
-1. **After `suite_p_within` (`4656057`) finishes (~55 min)**:
-   - Record `runs/vits16_100ep_patch_within/eval_suite/` results and compare DAVIS 2017 VOS against `Within-Only` (`59.73%`) and retrieval against `Within-Only` (`26.81%`) / `Routed+Diff` (`28.45%`) to lock Gate B's full dense verdict.
-2. **After `lin_routed` (`4652228`) finishes (~2.5h)**:
-   - Record final Ep-100 linear probe Top-1 from `runs/vits16_100ep_multicrop_routed/linear_eval/linear_log.txt`.
-   - Submit `suite_routed` **with** `linear_checkpoint.pth` so we get all 4 parts + zero-cost OOD (IN-A / IN-R) in one job:
-     `sbatch --job-name=suite_routed scripts/sbatch_eval_suite.sh runs/vits16_100ep_multicrop_routed/checkpoint0099.pth runs/vits16_100ep_multicrop_routed/eval_suite runs/vits16_100ep_multicrop_routed/linear_eval/linear_checkpoint.pth`
-   - *(Optional)* Run `eval_davis.py` on `runs/vits16_100ep_multicrop_active/checkpoint0099.pth` since `suite_active` (`4632958`) completed before DAVIS 2017 was added as step 4.
-3. **After `vits_p_routed` (`4654977`) finishes**:
-   - Inspect `runs/vits16_100ep_patch_routed/knn_eval.txt`, run `scripts/inspect_bank_rank.py`, and run `sbatch_eval_suite.sh` to decide **Gate C** (and optionally ablate `--patch_enqueue_mode attn_salient`).
-   - Launch **Gate D** (`sbatch scripts/sbatch_vits_100ep_franca.sh`) when a 4-GPU slot opens.
+1. **Monitor Olivia `3450304` (`mrl_d3_vits`)**:
+   - Check Epoch 2+ CLS Bank Effective Rank (`[Iter 2502]`+) to verify rank rises cleanly out of warmup (`lr` ramping `0 → 2e-3`).
+   - Watch `eta` (`~59h` at current cold-Lustre `1.7s/it` vs `48h` walltime): if it times out around Ep ~80, resubmit `scripts/sbatch_olivia_vits_100ep_dinov3.sh` (auto-resumes cleanly from latest DCP checkpoint every 10 epochs).
+2. **After `suite_routed` (`4656910`) finishes (~55 min)**:
+   - Record `runs/vits16_100ep_multicrop_routed/eval_suite/` results (including first OOD IN-A / IN-R numbers!).
+   - Submit `lin_p_within` (`scripts/sbatch_eval_linear.sh` on `runs/vits16_100ep_patch_within/checkpoint0099.pth`) into the freed Fox slot.
+3. **After `vits_p_routed` (`4654977`) and `vits_franca` (`4656911`) finish**:
+   - Inspect `knn_eval.txt`, run `scripts/inspect_bank_rank.py`, and run `sbatch_eval_suite.sh` to close Gates C and D.
