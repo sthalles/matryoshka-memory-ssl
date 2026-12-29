@@ -1,0 +1,129 @@
+# DINOv3 + FSDP2 Matryoshka FIFO Memory SSL on ViT-B/16 (100 epochs, ImageNet-1K, global_bs=1024),
+# matched 1-to-1 to CAM's MaSSL++ (fifo_vitb_100ep: 78.08 / 78.09% k-NN) optimization & architecture
+# while preserving our Matryoshka FIFO Memory + Coarse-to-Fine Routing + Tapered Patch Memory method:
+#   - Backbone & Optim (identical to MaSSL++):
+#     DINOv3 ViT-B/16 (RoPE base=100, LayerScale 1e-5, drop_path 0.1, 0 storage tokens),
+#     AdamW lr=0.001 with sqrt_wrt_1024 (peak LR = 4.0e-3), 10-ep warmup, wd 0.04 -> 0.4,
+#     layerwise_decay=0.9, patch_embed_lr_mult=0.2, clip_grad=3.0, mom 0.992 -> 1.0,
+#     teacher_temp 0.04 -> 0.07 (30-ep warmup), 2G@224 [0.32, 1.0] + 8L@96 [0.05, 0.32],
+#     KoLeo 0.1 (non-distributed), separate patch head, reduce_dtype=bf16.
+#   - Our Method (Matryoshka FIFO Memory):
+#     Scales [96, 192, 384, 768], zero learnable prototypes,
+#     [CLS] FIFO Memory [8k, 16k, 32k, 65k], Memory Blocks [2k, 4k, 8k, 16k],
+#     Coarse-to-Fine [CLS] Routing [1024, 512, 256] (w=0.75, 10-ep warmup),
+#     Tapered Patch FIFO Memory [4k, 8k, 16k, 32k] (peaking at MaSSL++'s 32K) with
+#     Memory Blocks [1k, 2k, 4k, 8k] (w=1.0, separate patch head) + CyclicMask.
+
+MODEL:
+  META_ARCHITECTURE: MatryoshkaMetaArch
+  DEVICE: cuda
+  DTYPE: bfloat16
+
+compute_precision:
+  param_dtype: bf16
+  reduce_dtype: bf16
+  sharding_strategy: SHARD_GRAD_OP
+
+matryoshka:
+  scales: [96, 192, 384, 768]
+  memory_sizes: [8192, 16384, 32768, 65536]
+  block_sizes: [2048, 4096, 8192, 16384]
+  head_bottleneck_dim: 256
+  head_hidden_dim: 2048
+  head_nlayers: 3
+  head_use_bn: false
+  student_temp: 0.1
+  cross_memory_mode: routed
+  routed_topk: [1024, 512, 256]
+  cross_memory_weight: 0.75
+  cross_memory_warmup_epochs: 10
+
+patch_memory:
+  loss_weight: 1.0
+  separate_head: true
+  memory_sizes: [4096, 8192, 16384, 32768]
+  block_sizes: [1024, 2048, 4096, 8192]
+  enqueue_per_image: 1
+  cross_memory_mode: none
+  routed_topk: [256, 128, 64]
+  cross_memory_weight: 0.5
+  cross_memory_warmup_epochs: 10
+
+dino:
+  loss_weight: 1.0
+  global_ignore_diagonal: true
+  koleo_loss_weight: 0.1
+  koleo_loss_distributed: false
+  koleo_topk: 1
+
+masking:
+  mask_sample_probability: 0.5
+  mask_ratio_min_max: [0.1, 0.5]
+  use_inverse_block: true
+  roll: true
+
+train:
+  batch_size_per_gpu: 512
+  dataset_path: ImageNetQuix:split=TRAIN:root=/dataset/IN1k
+  seed: 0
+  num_workers: 14
+  OFFICIAL_EPOCH_LENGTH: 1250
+  checkpointing: true
+  checkpointing_full: false
+  compile: true
+  cudagraphs: false
+  cache_dataset: false
+
+student:
+  arch: vit_base
+  patch_size: 16
+  drop_path_rate: 0.1
+  layerscale: 1.0e-05
+  ffn_layer: mlp
+  ffn_ratio: 4.0
+  qkv_bias: true
+  proj_bias: true
+  ffn_bias: true
+  norm_layer: layernorm
+  n_storage_tokens: 0
+  pos_embed_type: rope
+  pos_embed_rope_base: 100.0
+  pos_embed_rope_normalize_coords: separate
+  pos_embed_rope_dtype: bf16
+
+teacher:
+  momentum_teacher: 0.992
+  final_momentum_teacher: 1.0
+  warmup_teacher_temp: 0.04
+  teacher_temp: 0.07
+  warmup_teacher_temp_epochs: 30
+
+optim:
+  epochs: 100
+  optimizer: adamw
+  weight_decay: 0.04
+  weight_decay_end: 0.4
+  lr: 0.001
+  warmup_epochs: 10
+  min_lr: 1.0e-06
+  clip_grad: 3.0
+  scaling_rule: sqrt_wrt_1024
+  patch_embed_lr_mult: 0.2
+  layerwise_decay: 0.9
+  multi_tensor_optim: true
+
+crops:
+  global_crops_scale: [0.32, 1.0]
+  local_crops_number: 8
+  local_crops_scale: [0.05, 0.32]
+  global_crops_size: 224
+  local_crops_size: 96
+  horizontal_flips: true
+
+evaluation:
+  eval_period_iterations: 62500
+
+checkpointing:
+  period: 6250
+  max_to_keep: 2
+  keep_every: 9999999999999999
