@@ -4,13 +4,18 @@
 Deterministic checks enforced on every commit via .git/hooks/pre-commit:
 1. CLI flag parity: every --flag passed to a repo .py entrypoint in scripts/*.sh
    must actually be declared via add_argument(...) in that Python file.
-2. Cluster training invariants (ADR-0006):
+2. Cluster training & eval invariants (ADR-0006):
    - Every scripts/sbatch_vit*.sh requests 4 GPUs (--gres=gpu:...:4).
    - Every scripts/train_vit*.sh yields global_bs == 1024.
-3. Offline & PyTorch 2.6 mechanical safety:
+   - Every scripts/sbatch_olivia_vit*.sh sets GLOBAL_BS=1024.
+   - Lightweight Fox eval scripts (scripts/sbatch_eval_*.sh) do not pin gpu:a100.
+3. DINOv3 Matryoshka YAML config invariants (ADR-0007, when dinov3_mrl/ is present):
+   - Per-Scale memory/block/routed_topk lengths match matryoshka.scales and arch embed dim.
+   - Non-zero dino.koleo_loss_weight requires dino.koleo_per_scale != false.
+4. Offline & PyTorch 2.6 mechanical safety:
    - No deprecated torch.cuda.amp usage.
    - Every torch.load(...) passes weights_only= explicitly.
-   - Every dist.barrier(...) passes device_ids= explicitly.
+   - Every dist/torch_dist/torch.distributed.barrier(...) passes device_ids= explicitly.
    - No urlopen / cv2 imports in eval_*.py (compute nodes are offline).
 """
 
@@ -140,7 +145,126 @@ def check_cluster_invariants() -> list[str]:
             errors.append(
                 f"{sh_path.relative_to(REPO_ROOT)}: effective global_bs={nproc}*{bs}*{acc}={nproc*bs*acc}, expected 1024"
             )
+
+    # 3. Lightweight Fox eval scripts must not pin congested a100 GPUs
+    for sh_path in sorted((REPO_ROOT / "scripts").glob("sbatch_eval_*.sh")):
+        text = sh_path.read_text(encoding="utf-8")
+        if re.search(r"#SBATCH\s+--gres=gpu:a100:", text):
+            errors.append(
+                f"{sh_path.relative_to(REPO_ROOT)}: lightweight eval script should use generic --gres=gpu:<N> (not gpu:a100)"
+            )
+
+    # 4. Olivia DINOv3 training launchers must enforce GLOBAL_BS=1024
+    for sh_path in sorted((REPO_ROOT / "scripts").glob("sbatch_olivia_vit*.sh")):
+        text = sh_path.read_text(encoding="utf-8")
+        m_gbs = re.search(r"GLOBAL_BS=(\d+)", text)
+        if not m_gbs or int(m_gbs.group(1)) != 1024:
+            errors.append(
+                f"{sh_path.relative_to(REPO_ROOT)}: Olivia training script must set GLOBAL_BS=1024"
+            )
     return errors
+
+
+def _parse_simple_yaml(yaml_path: Path) -> dict[str, dict[str, object]]:
+    """Minimal stdlib parser for 2-level dinov3_mrl train YAML configs (no PyYAML required)."""
+    sections: dict[str, dict[str, object]] = {}
+    cur_sec: str | None = None
+    for raw in yaml_path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if not line.startswith(" ") and line.endswith(":"):
+            cur_sec = line[:-1].strip()
+            sections.setdefault(cur_sec, {})
+            continue
+        if cur_sec is not None and line.startswith("  ") and ":" in line:
+            k, v = line.strip().split(":", 1)
+            v = v.strip()
+            if v.startswith("[") and v.endswith("]"):
+                inner = v[1:-1].strip()
+                items = []
+                if inner:
+                    for part in inner.split(","):
+                        p = part.strip()
+                        try:
+                            items.append(int(p))
+                        except ValueError:
+                            try:
+                                items.append(float(p))
+                            except ValueError:
+                                items.append(p.strip("\"'"))
+                sections[cur_sec][k.strip()] = items
+            elif v.lower() in ("true", "false"):
+                sections[cur_sec][k.strip()] = v.lower() == "true"
+            else:
+                try:
+                    sections[cur_sec][k.strip()] = int(v)
+                except ValueError:
+                    try:
+                        sections[cur_sec][k.strip()] = float(v)
+                    except ValueError:
+                        sections[cur_sec][k.strip()] = v.strip("\"'")
+    return sections
+
+
+def check_dinov3_train_configs() -> list[str]:
+    """Validate dinov3_mrl/configs/train/*.yaml invariants (ADR-0007 + Matryoshka shapes)."""
+    cfg_dir = REPO_ROOT / "dinov3_mrl" / "configs" / "train"
+    if not cfg_dir.is_dir():
+        return []
+    errors = []
+    arch_dims = {"vit_small": 384, "vit_base": 768, "vit_large": 1024}
+    for yaml_path in sorted(cfg_dir.glob("*.yaml")):
+        rel = yaml_path.relative_to(REPO_ROOT)
+        cfg = _parse_simple_yaml(yaml_path)
+        mrl = cfg.get("matryoshka", {})
+        pmem = cfg.get("patch_memory", {})
+        dino = cfg.get("dino", {})
+        student = cfg.get("student", {})
+
+        scales = mrl.get("scales")
+        if isinstance(scales, list) and scales:
+            n_scales = len(scales)
+            for key in ("memory_sizes", "block_sizes"):
+                vals = mrl.get(key)
+                if isinstance(vals, list) and len(vals) != n_scales:
+                    errors.append(f"{rel}: matryoshka.{key} length ({len(vals)}) != len(scales) ({n_scales})")
+            if mrl.get("cross_memory_mode", "none") != "none":
+                rtopk = mrl.get("routed_topk")
+                if isinstance(rtopk, list) and len(rtopk) != n_scales - 1:
+                    errors.append(f"{rel}: matryoshka.routed_topk length ({len(rtopk)}) != len(scales)-1 ({n_scales - 1})")
+            arch = student.get("arch")
+            if isinstance(arch, str) and arch in arch_dims and max(scales) != arch_dims[arch]:
+                errors.append(f"{rel}: max(matryoshka.scales)={max(scales)} != {arch} embed_dim={arch_dims[arch]}")
+            if isinstance(pmem.get("loss_weight"), (int, float)) and float(pmem["loss_weight"]) > 0.0:
+                for key in ("memory_sizes", "block_sizes"):
+                    vals = pmem.get(key)
+                    if isinstance(vals, list) and len(vals) != n_scales:
+                        errors.append(f"{rel}: patch_memory.{key} length ({len(vals)}) != len(scales) ({n_scales})")
+
+        koleo_w = dino.get("koleo_loss_weight", 0.0)
+        if isinstance(koleo_w, (int, float)) and float(koleo_w) > 0.0:
+            if dino.get("koleo_per_scale") is False:
+                errors.append(
+                    f"{rel}: ADR-0007 violation — dino.koleo_loss_weight={koleo_w} > 0 requires koleo_per_scale: true"
+                )
+    return errors
+
+
+def _is_barrier_call(node: ast.Call) -> bool:
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "barrier":
+        return False
+    val = node.func.value
+    if isinstance(val, ast.Name) and val.id in ("dist", "torch_dist"):
+        return True
+    if (
+        isinstance(val, ast.Attribute)
+        and val.attr == "distributed"
+        and isinstance(val.value, ast.Name)
+        and val.value.id == "torch"
+    ):
+        return True
+    return False
 
 
 def check_mechanical_python_rules() -> list[str]:
@@ -163,9 +287,9 @@ def check_mechanical_python_rules() -> list[str]:
                 if node.func.attr == "load" and isinstance(node.func.value, ast.Name) and node.func.value.id == "torch":
                     if "weights_only" not in kw_names:
                         errors.append(f"{rel}:{node.lineno}: `torch.load(...)` must pass `weights_only=` explicitly")
-                if node.func.attr == "barrier" and isinstance(node.func.value, ast.Name) and node.func.value.id == "dist":
+                if _is_barrier_call(node):
                     if "device_ids" not in kw_names:
-                        errors.append(f"{rel}:{node.lineno}: `dist.barrier(...)` must pass `device_ids=` explicitly")
+                        errors.append(f"{rel}:{node.lineno}: `barrier(...)` must pass `device_ids=` explicitly")
 
         if py_path.name.startswith("eval_"):
             for node in ast.walk(tree):
@@ -183,6 +307,7 @@ def main() -> int:
     all_errors = []
     all_errors.extend(check_script_cli_flags())
     all_errors.extend(check_cluster_invariants())
+    all_errors.extend(check_dinov3_train_configs())
     all_errors.extend(check_mechanical_python_rules())
 
     if all_errors:

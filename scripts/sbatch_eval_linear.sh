@@ -6,10 +6,14 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:a100:2
+#SBATCH --gres=gpu:2
 #SBATCH --time=1-00:00:00
 #SBATCH --output=runs/slurm_linprobe_%j.log
 
+# Frozen-backbone multi-scale linear probe (< 6-10 GiB/GPU). Uses generic `gpu:2`
+# so Slurm schedules onto any 2 available `accel` GPUs (including rtx_3090) faster
+# than pinning congested a100 nodes.
+#
 # Usage:
 #   sbatch scripts/sbatch_eval_linear.sh <checkpoint.pth> <output_dir>
 

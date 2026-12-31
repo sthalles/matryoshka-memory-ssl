@@ -8,7 +8,16 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 echo "[1/3] Python syntax check..."
-python3 -m py_compile *.py models/*.py tests/*.py scripts/*.py
+python3 -c '
+import pathlib, py_compile
+files = [
+    p for p in sorted(pathlib.Path(".").rglob("*.py"))
+    if ".git" not in p.parts and "articles" not in p.parts
+]
+for p in files:
+    py_compile.compile(str(p), doraise=True)
+print(f"Compiled {len(files)} Python files.")
+'
 
 echo "[2/3] Shell syntax check..."
 bash -n scripts/*.sh

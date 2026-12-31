@@ -14,9 +14,10 @@ Single-context layout (`CONTEXT.md` and `docs/adr/` at the repo root). See `docs
 
 ### Coding standards & checks
 
-- **Local checks** (syntax, CLI-flag parity, 4-GPU/`global_bs=1024`, PyTorch 2.6/offline rules): run `./scripts/check.sh` (installed as `.git/hooks/pre-commit` via `./scripts/install_hooks.sh`). Full unit tests run on Fox (`pt2` env).
-- **Review standards** (DDP, checkpoint, FIFO-lockstep, and evaluation judgement calls): see `CODING_STANDARDS.md` during `/code-review`.
+- **Local checks** (recursive syntax, CLI-flag parity, cluster & ADR-0007 YAML invariants, PyTorch 2.6/offline rules): run `./scripts/check.sh` (installed as `.git/hooks/pre-commit` via `./scripts/install_hooks.sh`). Full unit tests run on Fox (`pt2` env) or Olivia (`tests/test_dinov3_mrl.py` inside the GH200 container).
+- **Review standards** (DDP, FSDP2, checkpoint, FIFO-lockstep, and evaluation judgement calls): see `CODING_STANDARDS.md` during `/code-review`.
 
-### Experiment log & Fox ops
+### Branches, experiment log & cluster ops
 
-Completed results, Gate A–D decisions, active Fox Slurm jobs, and cluster paths/constraints live in `docs/experiments.md` (keep updated as runs finish). Monitor Fox with `scripts/fox_status.sh` and inspect Memory Bank rank with `scripts/inspect_bank_rank.py`.
+- **Branches**: `main` holds the Fox classic ViT codebase; `feat/dinov3-backbone` holds the Olivia DINOv3/FSDP2 port (`dinov3_mrl/`). Keep DINOv3 code strictly on `feat/dinov3-backbone`.
+- **Tracker & cluster ops**: Completed results, Gate A–D & ADR-0007 verdicts, active queues, SSH keepalive commands, and cluster constraints live in `docs/experiments.md`. Monitor Fox with `scripts/fox_status.sh`, Olivia with `scripts/olivia_status.sh`, and Memory Bank rank with `scripts/inspect_bank_rank.py`.

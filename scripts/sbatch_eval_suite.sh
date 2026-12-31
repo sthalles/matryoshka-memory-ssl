@@ -6,11 +6,13 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=64G
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:1
 #SBATCH --time=02:00:00
 #SBATCH --output=runs/slurm_eval_suite_%j.log
 
-# Fast frozen-backbone multi-scale evaluation suite (~15-25 min on 1x A100):
+# Fast frozen-backbone multi-scale evaluation suite (~3.3 GiB VRAM; ~55 min on 1x GPU).
+# Uses generic `gpu:1` so Slurm schedules onto the fastest available `accel` GPU
+# (e.g., rtx_3090, a40, l40s, a100) rather than waiting behind congested a100 queues:
 #   1. Extreme-low-dim + full multi-scale k-NN (8, 16, 32, 64, 128, 256, 384)
 #   2. Multi-scale + 2-stage coarse-to-fine retrieval (ROxford5k & RParis6k)
 #   3. Layer-wise token norms (Franca Fig. 10), val RankMe, and optional OOD (IN-A/IN-R)

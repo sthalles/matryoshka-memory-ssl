@@ -4,7 +4,7 @@ Judgement-call review rules for `/code-review`. Mechanical rules (syntax, CLI fl
 
 ## Domain & ADR Alignment
 
-- Use the exact canonical glossary terms from `CONTEXT.md` (**Representation**, **Embedding**, **Scale**, **Memory Bank**, **Memory Block**, **Aligned Memory Block**, **Routed Memory Block**, **Patch Memory Bank**, **Patch Routing**, **CyclicMask**, **Attention-Salient Enqueue**, **Within-Memory Loss**, **Cross-Memory Loss**) in identifiers, docstrings, comments, and CLI help text.
+- Use the exact canonical glossary terms from `CONTEXT.md` (**Representation**, **Embedding**, **Scale**, **Memory Bank**, **Memory Block**, **Aligned Memory Block**, **Routed Memory Block**, **Teacher Diffusion**, **Patch Memory Bank**, **Patch Routing**, **CyclicMask**, **Attention-Salient Enqueue**, **Within-Memory Loss**, **Cross-Memory Loss**, **Per-Scale KoLeo**) in identifiers, docstrings, comments, and CLI help text.
 - Verify new training objectives, masking rules, or architectural changes against `docs/adr/`. Flag any undocumented reversal of an accepted ADR.
 
 ## Training, DDP & Checkpoint Invariants
@@ -24,3 +24,11 @@ Judgement-call review rules for `/code-review`. Mechanical rules (syntax, CLI fl
 - Preserve train/val split separation (`validate_train_dataset`) and `class_to_idx` parity between train and val sets.
 - When reading `.tar` archives inside a `Dataset`, store `TarInfo` objects for $O(1)$ offset seeks and close file handles cleanly in `close()`/`__del__()`.
 - Round interpolated image dimensions to exact multiples of `patch_size` whenever resizing inputs for ViT evaluation (both single-scale and multi-scale).
+
+## DINOv3 & FSDP2 Invariants (`feat/dinov3-backbone`)
+
+- Ensure every module and buffer in `dinov3_mrl` implements `init_weights()` completely so meta-device construction + NaN-fill leaves zero NaN parameters or FIFO buffers.
+- Keep shared projection heads (`cls_head` when `separate_head=false`) to a single FSDP2 forward call per step (concatenate inputs, split outputs) to avoid redundant AllGather/reshard storms.
+- Buffer Teacher Embeddings during `compute_losses()` and enqueue only via `commit_memory_updates()` after finite-loss verification so NaN steps never poison Memory Banks.
+- Register the EMA teacher once as `model_ema` (property alias for `.teacher`) so DCP checkpoints never duplicate `teacher.*` and `model_ema.*` keys.
+- Apply **Per-Scale KoLeo** symmetrically across every Matryoshka Scale prefix (`ADR-0007`) whenever KoLeo is enabled; never apply single-scale full-dim KoLeo alone.
