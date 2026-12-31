@@ -6,7 +6,9 @@
 #     AdamW lr=0.001 with sqrt_wrt_1024 (peak LR = 4.0e-3), 10-ep warmup, wd 0.04 -> 0.4,
 #     layerwise_decay=0.9, patch_embed_lr_mult=0.2, clip_grad=3.0, mom 0.992 -> 1.0,
 #     teacher_temp 0.04 -> 0.07 (30-ep warmup), 2G@224 [0.32, 1.0] + 8L@96 [0.05, 0.32],
-#     KoLeo 0.1 (non-distributed), separate patch head, reduce_dtype=bf16.
+#     Per-Scale Matryoshka KoLeo 0.1 (averaged across scales [96, 192, 384, 768] so every prefix
+#     shares the same KoLeo-to-alignment ratio and prevents tail-slice repulsion),
+#     separate patch head, reduce_dtype=bf16.
 #   - Our Method (Matryoshka FIFO Memory):
 #     Scales [96, 192, 384, 768], zero learnable prototypes,
 #     [CLS] FIFO Memory [8k, 16k, 32k, 65k], Memory Blocks [2k, 4k, 8k, 16k],
@@ -53,6 +55,7 @@ dino:
   loss_weight: 1.0
   global_ignore_diagonal: true
   koleo_loss_weight: 0.1
+  koleo_per_scale: true
   koleo_loss_distributed: false
   koleo_topk: 1
 

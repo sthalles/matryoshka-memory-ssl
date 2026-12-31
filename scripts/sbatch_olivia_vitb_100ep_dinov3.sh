@@ -18,7 +18,7 @@
 
 set -euo pipefail
 
-export RUN_NAME="${1:-vitb16_100ep_dinov3_masslpp_match}"
+export RUN_NAME="${1:-vitb16_100ep_dinov3_ps_koleo}"
 shift || true
 
 export HOST_PROJECT_ROOT="/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl"

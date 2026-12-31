@@ -139,6 +139,7 @@ class MatryoshkaMetaArch(nn.Module):
         self._pending_patch_enq: list[Tensor] | None = None
 
         self.koleo_loss_weight = float(cfg.dino.koleo_loss_weight)
+        self.koleo_per_scale = bool(getattr(cfg.dino, "koleo_per_scale", True))
         if self.koleo_loss_weight > 0.0:
             if cfg.dino.koleo_loss_distributed:
                 self.koleo_loss: nn.Module | None = KoLeoLossDistributed(
@@ -400,9 +401,18 @@ class MatryoshkaMetaArch(nn.Module):
 
         if self.koleo_loss is not None and self.koleo_loss_weight > 0.0:
             g_pre = student_out.cls_pre_head_global
-            koleo_val = sum(self.koleo_loss(x.float()) for x in g_pre) / float(g_pre.shape[0])
+            n_g = float(g_pre.shape[0])
+            if self.koleo_per_scale:
+                koleo_vals = []
+                for s in self.scales:
+                    k_s = sum(self.koleo_loss(x[:, :s].float()) for x in g_pre) / n_g
+                    loss_dict[f"koleo_s{s}"] = k_s.detach()
+                    koleo_vals.append(k_s)
+                koleo_val = sum(koleo_vals) / float(len(self.scales))
+            else:
+                koleo_val = sum(self.koleo_loss(x.float()) for x in g_pre) / n_g
             loss_dict["koleo_loss"] = koleo_val
-            total_loss = total_loss + self.koleo_loss_weight * float(g_pre.shape[0]) * koleo_val
+            total_loss = total_loss + self.koleo_loss_weight * n_g * koleo_val
 
         if self.use_patch_memory and self.patch_memory is not None:
             assert student_out.masked_patch_embs is not None
