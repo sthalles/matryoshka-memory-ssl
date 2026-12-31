@@ -15,6 +15,7 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 - **Hard constraints**:
   - Max **3 Slurm jobs** in queue/running at the same time.
   - All large pretraining runs allocate **4 GPUs** and use **`global_bs = 1024`** (`--gradient_accumulation` when needed).
+  - Lightweight evaluation jobs (`scripts/sbatch_eval_suite.sh`, `scripts/sbatch_eval_linear.sh`) should request generic `--gres=gpu:1` / `--gres=gpu:2` (or `rtx_3090`) rather than pinning `a100` so they schedule quickly on idle `rtx_3090` / `a40` / `l40s` nodes.
   - Edit locally → commit & push to `origin/main` → `git pull --ff-only` on Fox (never edit directly on Fox).
   - Do **not** retrain single-scale MaSSL from scratch — user already has pretrained MaSSL checkpoints for naive-truncation comparisons.
   - Freeze architecture in Phase 1 (`ViT-S/16`, 100 ep) before launching Phase 2 publication runs (`ViT-S/16` 800 ep, `ViT-B/16` 400 ep, `ViT-L/16`).
@@ -107,13 +108,13 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ---
 
-## Active Fox Slurm Queue (as of 2026-12-29 23:45, 3 / 3 Cap)
+## Active Fox Slurm Queue (as of 2026-12-31 09:50, 3 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4659457` | `lin_p_within` | `accel` / `2× A100` | **PENDING** (`1-00:00:00`, 5-head Matryoshka linear probe on Gate B) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_patch_within/linear_eval` |
-| `4661044` | `suite_franca` | `accel` / `1× A100` | **PENDING** (`2:00:00`, Gate D 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop_franca/eval_suite` |
-| `4661231` | `suite_p_routed` | `accel` / `1× A100` | **PENDING** (`2:00:00`, Gate C 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_patch_routed/eval_suite` |
+| `4659457` | `lin_p_within` | `accel` / `2× GPU` (`gpu:2`) | **PENDING** (est. ~40 min; `1-00:00:00`, 5-head Matryoshka linear probe on Gate B) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_patch_within/linear_eval` |
+| `4661044` | `suite_franca` | `accel` / `1× GPU` (`gpu:1`, `gpu-11` RTX 3090) | **RUNNING** (`2:00:00`, Gate D 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_multicrop_franca/eval_suite` |
+| `4661231` | `suite_p_routed` | `accel` / `1× GPU` (`gpu:1`) | **PENDING** (est. ~15 min; `2:00:00`, Gate C 4-part + DAVIS) | `scripts/sbatch_eval_suite.sh` → `runs/vits16_100ep_patch_routed/eval_suite` |
 
 ## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
 
