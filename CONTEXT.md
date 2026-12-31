@@ -59,3 +59,7 @@ _Avoid_: Patch zoom, dense hard negatives
 **CyclicMask**:
 Inverted block masking with random 2D circular shifts (adapted from Franca) applied to student global crops so masked patch prediction has coherent visible context without spatial-location bias.
 _Avoid_: Circular mask, rolled mask
+
+**Per-Scale KoLeo**:
+Kozachenko-Leonenko nearest-neighbor uniformity regularization computed independently on each L2-normalized Scale prefix and averaged across Scales, preserving a uniform KoLeo-to-alignment gradient ratio across nested subspaces and preventing tail-slice repulsion shortcuts.
+_Avoid_: Full-dim KoLeo, naive KoLeo
