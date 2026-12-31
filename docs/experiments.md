@@ -22,7 +22,7 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 - **New-machine / fresh-session bootstrap**:
   1. Install local pre-commit guardrails (`.git/hooks/pre-commit` is not cloned): `./scripts/install_hooks.sh`
   2. Open persistent Fox SSH ControlMaster (requires 2FA once per machine/session):
-     `ssh -M -S ~/.ssh/fox.sock -o ServerAliveInterval=15 -o ControlPersist=yes -fN ec-thallesss@fox.educloud.no`
+     `ssh -M -S ~/.ssh/fox.sock -o ServerAliveInterval=30 -o ControlPersist=4h -fN ec-thallesss@fox.educloud.no`
   3. Check live Fox queue, recent `sacct`, and log tails in one command:
      `ssh -n -T -o BatchMode=yes -S ~/.ssh/fox.sock ec-thallesss@fox.educloud.no "bash /fp/projects01/ec35/homes/ec-thallesss/representation_learning/src/methods/matryoshka-memory-ssl/scripts/fox_status.sh"`
   4. Sync Fox repo after pushing local commits:
@@ -134,8 +134,10 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
 
-- **Remote repo**: `/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl` (branch `feat/dinov3-backbone` @ `1ddb001`; `main` untouched by DINOv3 code)
+- **Remote repo**: `/cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl` (branch `feat/dinov3-backbone` @ `17cc475`; `main` untouched by DINOv3 code)
 - **SSH socket**: `ssh -MNf -o ControlMaster=yes -o ControlPath=~/.ssh/olivia-ctrl -o ControlPersist=4h -o ServerAliveInterval=30 thalva@olivia.sigma2.no`
+- **One-command status**: `ssh -n -T -o BatchMode=yes -S ~/.ssh/olivia-ctrl thalva@olivia.sigma2.no "bash /cluster/projects/nn8104k/homes/silvatha/methods/matryoshka-memory-ssl/scripts/olivia_status.sh"`
+- **Login-node arch gotcha**: Olivia login nodes are `amd64` while `pytorch_25.12-py3.sif` is `arm64` (GH200) — run `apptainer exec` only on compute nodes via `srun`/`sbatch` (use login-node `python3` + `zipfile`/`numpy` for lightweight checkpoint inspection).
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
