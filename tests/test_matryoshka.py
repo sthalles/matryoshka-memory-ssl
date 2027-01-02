@@ -694,6 +694,39 @@ class TestMatryoshka(unittest.TestCase):
         for bank in banks:
             self.assertEqual(int(bank.queue_ptr.item()), 0)
 
+    def test_cls_memory_lifespan_matched_enqueue(self):
+        from memory_bank import resolve_cls_enqueue_sizes
+
+        scales = [64, 128, 256, 384]
+        # Uniform 32k banks + 64-step lifespan -> 512 global / 128 per GPU on 4 GPUs
+        enq_g, enq_l = resolve_cls_enqueue_sizes(
+            scales, [32768] * 4, micro_global_batch_size=1024, world_size=4, target_lifespan=64, cross_mode="routed"
+        )
+        self.assertEqual(enq_g, [512, 512, 512, 512])
+        self.assertEqual(enq_l, [128, 128, 128, 128])
+
+        # Uniform 65k banks + 64-step lifespan -> full 1024 single-view batch
+        enq_65g, enq_65l = resolve_cls_enqueue_sizes(
+            scales, [65536] * 4, micro_global_batch_size=1024, world_size=4, target_lifespan=64, cross_mode="routed"
+        )
+        self.assertEqual(enq_65g, [1024, 1024, 1024, 1024])
+        self.assertEqual(enq_65l, [256, 256, 256, 256])
+
+        # Routed mode rejects unequal [CLS] enqueue sizes (tapered K + fixed lifespan)
+        with self.assertRaises(ValueError):
+            resolve_cls_enqueue_sizes(
+                scales, [8192, 16384, 32768, 65536], micro_global_batch_size=1024, world_size=4, target_lifespan=64, cross_mode="routed"
+            )
+
+        # Single-view subsampled enqueue advances pointer by enqueue_local_size and wraps at step 64
+        bank = MemoryBank(ncrops=2, K=64 * 16, out_dim=8)
+        for step in range(64):
+            two_views = torch.nn.functional.normalize(torch.randn(64, 8), dim=-1)  # 32 per view
+            bank.diffuse_and_forward(two_views, alpha=0.0, update=True, enqueue_local_size=16)
+            if step < 63:
+                self.assertEqual(int(bank.queue_ptr.item()), (step + 1) * 16)
+        self.assertEqual(int(bank.queue_ptr.item()), 0)
+
     def test_patch_memory_criterion_within_and_routed_gradients(self):
         torch.manual_seed(0)
         crit = PatchMemoryCriterion(

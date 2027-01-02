@@ -18,7 +18,7 @@ from torchvision import models as torchvision_models
 from torch.utils.tensorboard import SummaryWriter
 import utils
 from head import MatryoshkaProjectionHead
-from memory_bank import MemoryBank
+from memory_bank import MemoryBank, resolve_cls_enqueue_sizes
 from random_partition import RandomPartition
 from criterion import Criterion
 from cross_memory import CrossMemoryCriterion
@@ -282,6 +282,18 @@ def get_args_parser():
         type=int,
         help="Linear warmup epochs (0 -> cross_memory_weight) for Cross-Memory Loss.",
     )
+    parser.add_argument(
+        "--cls_memory_lifespan",
+        default=0,
+        type=int,
+        help="Opt-in Lifespan-Matched Enqueue horizon in micro-steps for global [CLS] Memory Banks (0 = full single-view batch; e.g., 64 -> 1024 for 65k, 512 for 32k).",
+    )
+    parser.add_argument(
+        "--cls_enqueue_size",
+        default=None,
+        type=int,
+        help="Optional explicit uniform global [CLS] enqueue count per step (overrides --cls_memory_lifespan; must divide every K and world_size).",
+    )
 
     # Temperature teacher parameters
     parser.add_argument(
@@ -499,7 +511,9 @@ def get_args_parser():
     return parser
 
 
-def resolve_scale_configs(scales, memory_sizes, partition_sizes, embed_dim, global_batch_size):
+def resolve_scale_configs(
+    scales, memory_sizes, partition_sizes, embed_dim, global_batch_size, cls_enqueue_sizes=None
+):
     """Validate and broadcast per-Scale Memory Bank and Memory Block configurations."""
     scales = list(scales)
     memory_sizes = list(memory_sizes)
@@ -521,14 +535,15 @@ def resolve_scale_configs(scales, memory_sizes, partition_sizes, embed_dim, glob
             f"--partition_sizes length ({len(partition_sizes)}) must be 1 or match --scales ({len(scales)})."
         )
 
-    for scale, mem_size, part_size in zip(scales, memory_sizes, partition_sizes):
+    enqs = [global_batch_size] * len(scales) if cls_enqueue_sizes is None else list(cls_enqueue_sizes)
+    for scale, mem_size, part_size, enq_size in zip(scales, memory_sizes, partition_sizes, enqs):
         if not (1 <= scale <= embed_dim):
             raise ValueError(
                 f"Scale {scale} is out of bounds for backbone embed_dim={embed_dim}."
             )
-        if mem_size % global_batch_size != 0:
+        if enq_size <= 0 or mem_size % enq_size != 0:
             raise ValueError(
-                f"Memory Bank size {mem_size} for Scale {scale} must be divisible by global_batch_size={global_batch_size}."
+                f"Memory Bank size {mem_size} for Scale {scale} must be divisible by enqueue_size={enq_size}."
             )
         if part_size <= 0 or mem_size % part_size != 0:
             raise ValueError(
@@ -638,14 +653,26 @@ def train_matryoshka(args):
         args.scales = scales
         args.memory_sizes = []
         args.partition_sizes = []
+        args.cls_enqueue_sizes = []
+        args.cls_enqueue_local_sizes = []
         args.teacher_diffusion_ks = [0] * len(args.scales)
     else:
+        args.cls_enqueue_sizes, args.cls_enqueue_local_sizes = resolve_cls_enqueue_sizes(
+            args.scales,
+            args.memory_sizes,
+            micro_global_batch_size=micro_global_batch_size,
+            world_size=utils.get_world_size(),
+            cls_enqueue_size=args.cls_enqueue_size,
+            target_lifespan=args.cls_memory_lifespan,
+            cross_mode=args.cross_memory_mode,
+        )
         args.scales, args.memory_sizes, args.partition_sizes = resolve_scale_configs(
             args.scales,
             args.memory_sizes,
             args.partition_sizes,
             embed_dim,
             global_batch_size,
+            cls_enqueue_sizes=args.cls_enqueue_sizes,
         )
         if args.teacher_diffusion_alpha > 0:
             if len(args.teacher_diffusion_ks) == 1:
@@ -657,9 +684,11 @@ def train_matryoshka(args):
                 )
         else:
             args.teacher_diffusion_ks = [0] * len(args.scales)
+    cls_lifespans = [k // e for k, e in zip(args.memory_sizes, args.cls_enqueue_sizes)]
     print(
         f"Matryoshka config: scales={args.scales}, memory_sizes={args.memory_sizes}, "
-        f"partition_sizes={args.partition_sizes}, micro_global_batch_size={micro_global_batch_size}, "
+        f"partition_sizes={args.partition_sizes}, cls_enqueue_sizes={args.cls_enqueue_sizes} "
+        f"(lifespans={cls_lifespans} steps), micro_global_batch_size={micro_global_batch_size}, "
         f"gradient_accumulation={args.gradient_accumulation}, global_batch_size={global_batch_size}, "
         f"cross_memory_mode={args.cross_memory_mode}, routed_topk={args.routed_topk}, "
         f"teacher_diffusion_alpha={args.teacher_diffusion_alpha}, "
@@ -1231,6 +1260,7 @@ def train_one_epoch(
                             topk=args.teacher_diffusion_ks[s_idx],
                             temp=args.teacher_diffusion_temp,
                             update=True,
+                            enqueue_local_size=args.cls_enqueue_local_sizes[s_idx],
                         )
 
                         s_logits = s_logits / args.student_temp
