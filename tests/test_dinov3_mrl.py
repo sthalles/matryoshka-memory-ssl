@@ -417,6 +417,32 @@ class TestDinov3Matryoshka(unittest.TestCase):
                 for s in (64, 128, 256, 384):
                     self.assertNotIn(f"koleo_s{s}", loss_dict)
 
+    def test_schedule_warmup_exceeds_total_and_quix_lustre_retry(self):
+        from dinov3_mrl.data.datasets.image_net_quix import ImageNetQuix
+        from dinov3_mrl.train.cosine_lr_scheduler import linear_warmup_cosine_decay
+
+        sched = linear_warmup_cosine_decay(start=0.0, peak=0.75, end=0.75, warmup_iterations=40, total_iterations=4)
+        self.assertEqual(len(sched), 4)
+        self.assertTrue(all(math.isfinite(float(v)) for v in sched))
+
+        # Transient OSError (e.g., Lustre Errno 22) retries and recovers
+        class _FlakyQuix:
+            def __init__(self):
+                self.calls = 0
+
+            def __getitem__(self, idx):
+                self.calls += 1
+                if self.calls < 3:
+                    raise OSError(22, "Invalid argument")
+                return ("img", 7)
+
+        ds = object.__new__(ImageNetQuix)
+        ds.quix = _FlakyQuix()
+        ds.transforms = None
+        img, target = ds[0]
+        self.assertEqual((img, target), ("img", 7))
+        self.assertEqual(ds.quix.calls, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

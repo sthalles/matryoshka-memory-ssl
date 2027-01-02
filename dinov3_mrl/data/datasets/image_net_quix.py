@@ -3,6 +3,7 @@
 import json
 import os
 import tarfile
+import time
 from collections import defaultdict
 from enum import Enum
 from pathlib import Path
@@ -105,7 +106,19 @@ class ImageNetQuix(Dataset):
         return len(self.quix)
 
     def __getitem__(self, index: int):
-        image, target = self.quix[index]
+        last_err: Exception | None = None
+        for attempt in range(5):
+            try:
+                image, target = self.quix[index]
+                break
+            except (OSError, tarfile.TarError) as err:
+                last_err = err
+                if attempt == 4:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+        else:
+            assert last_err is not None
+            raise last_err
         target = int(target)
         if self.transforms is not None:
             image, target = self.transforms(image, target)

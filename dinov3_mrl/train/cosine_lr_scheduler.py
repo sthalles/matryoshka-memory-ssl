@@ -73,9 +73,13 @@ def linear_warmup_cosine_decay(
     Returns:
         np.ndarray: Learning rate schedule as a numpy array.
     """
+    total_iterations = max(0, int(total_iterations))
+    warmup_iterations = min(max(0, int(warmup_iterations)), total_iterations)
     linear = np.linspace(start, peak, warmup_iterations, endpoint=False)
     if cosine_iterations is None:
         cosine_iterations = total_iterations - warmup_iterations
+    else:
+        cosine_iterations = min(max(0, int(cosine_iterations)), total_iterations - warmup_iterations)
     cosine = np.cos(np.linspace(0, np.pi, cosine_iterations))
     cosine = (cosine + 1) / 2
     cosine = (peak - end) * cosine + end
