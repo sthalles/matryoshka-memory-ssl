@@ -19,11 +19,85 @@ from cross_memory import map_slots_between_banks
 from memory_bank import MemoryBank
 
 
+def resolve_patch_enqueue_sizes(
+    scales,
+    patch_memory_sizes,
+    enqueue_global_batch,
+    world_size=1,
+    patch_enqueue_sizes=None,
+    target_lifespan=64,
+    cross_mode="none",
+):
+    """Resolve per-Scale global and per-rank Patch Memory Bank enqueue counts.
+
+    When `patch_enqueue_sizes` is omitted and `cross_mode == "none"` with
+    `target_lifespan > 0`, sets `enq_s = K_patch_s // target_lifespan` so every
+    Patch Memory Bank shares the exact same FIFO slot lifespan across Scales.
+    """
+    n_scales = len(scales)
+    mems = list(patch_memory_sizes)
+    if len(mems) == 1:
+        mems = mems * n_scales
+    if len(mems) != n_scales:
+        raise ValueError(
+            f"--patch_memory_sizes length ({len(mems)}) must be 1 or match --scales ({n_scales})."
+        )
+    if world_size < 1:
+        raise ValueError(f"world_size must be >= 1, got {world_size}")
+
+    if patch_enqueue_sizes is not None:
+        enqs = [int(x) for x in patch_enqueue_sizes]
+        if len(enqs) == 1:
+            enqs = enqs * n_scales
+        if len(enqs) != n_scales:
+            raise ValueError(
+                f"--patch_enqueue_sizes length ({len(enqs)}) must be 1 or match --scales ({n_scales})."
+            )
+    elif cross_mode == "routed" or not target_lifespan or int(target_lifespan) <= 0:
+        enqs = [int(enqueue_global_batch)] * n_scales
+    else:
+        lifespan = int(target_lifespan)
+        enqs = []
+        for scale, k in zip(scales, mems):
+            if k % lifespan != 0:
+                raise ValueError(
+                    f"Patch Memory Bank size {k} for Scale {scale} must be divisible by "
+                    f"--patch_memory_lifespan {lifespan}."
+                )
+            enqs.append(k // lifespan)
+
+    if cross_mode == "routed" and len(set(enqs)) > 1:
+        raise ValueError(
+            f"Patch Routing (--patch_cross_memory_mode routed) requires identical per-Scale "
+            f"enqueue sizes for FIFO lockstep; got {enqs}."
+        )
+
+    local_enqs = []
+    for scale, k, enq in zip(scales, mems, enqs):
+        if enq <= 0 or enq > enqueue_global_batch:
+            raise ValueError(
+                f"Patch enqueue size {enq} for Scale {scale} must be in [1, {enqueue_global_batch}]."
+            )
+        if enq % world_size != 0:
+            raise ValueError(
+                f"Patch enqueue size {enq} for Scale {scale} must be divisible by world_size={world_size}."
+            )
+        if k <= 0 or k % enq != 0:
+            raise ValueError(
+                f"Patch Memory Bank size {k} for Scale {scale} must be a positive multiple "
+                f"of patch enqueue size {enq}."
+            )
+        local_enqs.append(enq // world_size)
+
+    return enqs, local_enqs
+
+
 def resolve_patch_memory_configs(
     scales,
     patch_memory_sizes,
     patch_partition_sizes,
     enqueue_global_batch,
+    patch_enqueue_sizes=None,
 ):
     """Validate and broadcast per-Scale Patch Memory Bank and Block sizes."""
     n_scales = len(scales)
@@ -41,11 +115,21 @@ def resolve_patch_memory_configs(
         raise ValueError(
             f"--patch_partition_sizes length ({len(parts)}) must be 1 or match --scales ({n_scales})."
         )
-    for scale, k, nb in zip(scales, mems, parts):
-        if k <= 0 or k % enqueue_global_batch != 0:
+    if patch_enqueue_sizes is None:
+        enqs = [int(enqueue_global_batch)] * n_scales
+    else:
+        enqs = [int(x) for x in patch_enqueue_sizes]
+        if len(enqs) == 1:
+            enqs = enqs * n_scales
+        if len(enqs) != n_scales:
+            raise ValueError(
+                f"--patch_enqueue_sizes length ({len(enqs)}) must be 1 or match --scales ({n_scales})."
+            )
+    for scale, k, nb, enq in zip(scales, mems, parts, enqs):
+        if k <= 0 or enq <= 0 or k % enq != 0:
             raise ValueError(
                 f"Patch Memory Bank size {k} for Scale {scale} must be a positive multiple "
-                f"of global patch enqueue count {enqueue_global_batch}."
+                f"of global patch enqueue count {enq}."
             )
         if nb <= 0 or k % nb != 0:
             raise ValueError(

@@ -108,6 +108,9 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
     - $\mathcal{R}$Paris6k: `64`: **`54.86 / 28.51%`** → `384`: **`58.24 / 32.17%`** (`+1.95 / +2.24` over Within-Only, `+1.96 / +2.64` over Routed+Diff!); 2-Stage `64→384 (M=500)`: `57.34 / 31.45%`; `128→384 (M=500)`: **`58.08 / 32.04%`** (`99.7%` of full).
   - **Layer-Wise Token Norms (5k IN-1K val)**: **`0.00%` outliers (`>3× med`)** across **ALL 12 layers (Layers 0–11)**; Layer-11 `mean(max_norm)=13.98`.
   - **Val `[CLS]` RankMe**: `64`: `55.4/64 (86.5%)` | `128`: `89.1/128 (69.6%)` | `256`: `116.3/256 (45.4%)` | `384`: `131.0/384 (34.1%)`.
+  - **Multi-Scale OOD Robustness** (job `4664995`, `1m 57s`, using Ep-100 `linear_checkpoint.pth`):
+    - **ImageNet-A** (`7,500 imgs`, Top-1): `64`: `8.65%` (`+1.42`) | `128`: `9.83%` (`+1.08`) | `256`: `10.79%` (`+1.60`) | `384`: **`11.51%`** (`+1.92` vs `[CLS]` Routed!) | `dino_4blk`: `11.08%` (`+2.08`).
+    - **ImageNet-R** (`30,000 imgs`, Top-1): `64`: `32.61%` (`+1.76`) | `128`: `35.19%` (`+2.24`) | `256`: `35.79%` (`+1.78`) | `384`: **`36.23%`** (`+1.78`) | `dino_4blk`: **`36.63%`** (`+1.79`).
   - **Multi-Scale Dense VOS (DAVIS 2017 val $\mathcal{J}_m$)**: `64`: `57.50%` | `128`: **`60.14%`** (`+1.04`) | `256`: **`60.81%`** (`+1.33`) | `384`: **`60.94%`** (**`+1.21` over Within-Only, `+0.83` over `[CLS]` Routed!** → **Gate B FULL PASS**).
 - **`runs/vits16_100ep_patch_routed/eval_suite`** (`Gate C: Patch-Routed`; job `4661231`, **COMPLETED** in `52m 35s`, 4-part + DAVIS 2017):
   - **Extreme-Low-Dim k-NN (10 / 20-NN Top-1)**: `8`: `22.99 / 24.77%` | `16`: `54.41 / 55.02%` *(from training eval)* | `32`: `66.68 / 66.63%` | `64`: `71.14 / 71.01%` | `128`: `72.48 / 72.46%` | `256`: `73.09 / 72.88%` | `384`: `73.19 / 72.99%`.

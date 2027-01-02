@@ -639,6 +639,61 @@ class TestMatryoshka(unittest.TestCase):
             self.assertEqual(len(set(row)), 2)
             self.assertTrue(set(row).issubset({3, 7, 11, 15}))
 
+    def test_patch_memory_equal_lifespan_enqueue(self):
+        from patch_memory import resolve_patch_enqueue_sizes
+
+        scales = [64, 128, 256, 384]
+        mems = [4096, 8192, 16384, 32768]
+        parts = [1024, 2048, 4096, 8192]
+
+        # Default 64-step lifespan on 4 GPUs (global_bs=1024) -> [64, 128, 256, 512]
+        enq_g, enq_l = resolve_patch_enqueue_sizes(
+            scales, mems, enqueue_global_batch=1024, world_size=4, target_lifespan=64, cross_mode="none"
+        )
+        self.assertEqual(enq_g, [64, 128, 256, 512])
+        self.assertEqual(enq_l, [16, 32, 64, 128])
+        self.assertEqual([k // e for k, e in zip(mems, enq_g)], [64, 64, 64, 64])
+
+        resolved_mems, resolved_parts = resolve_patch_memory_configs(
+            scales, mems, parts, enqueue_global_batch=1024, patch_enqueue_sizes=enq_g
+        )
+        self.assertEqual(resolved_mems, mems)
+        self.assertEqual(resolved_parts, parts)
+
+        # Routed mode with omitted patch_enqueue_sizes falls back to uniform lockstep enqueue
+        r_g, r_l = resolve_patch_enqueue_sizes(
+            scales, mems, enqueue_global_batch=1024, world_size=4, target_lifespan=64, cross_mode="routed"
+        )
+        self.assertEqual(r_g, [1024, 1024, 1024, 1024])
+        self.assertEqual(r_l, [256, 256, 256, 256])
+
+        # Routed mode rejects unequal explicit enqueue sizes
+        with self.assertRaises(ValueError):
+            resolve_patch_enqueue_sizes(
+                scales, mems, enqueue_global_batch=1024, world_size=4, patch_enqueue_sizes=[64, 128, 256, 512], cross_mode="routed"
+            )
+
+        # Rejects non-divisible world_size or enq > enqueue_global_batch
+        with self.assertRaises(ValueError):
+            resolve_patch_enqueue_sizes(
+                scales, mems, enqueue_global_batch=1024, world_size=4, patch_enqueue_sizes=[65, 128, 256, 512]
+            )
+        with self.assertRaises(ValueError):
+            resolve_patch_enqueue_sizes(
+                scales, mems, enqueue_global_batch=256, world_size=4, patch_enqueue_sizes=[64, 128, 256, 512]
+            )
+
+        # All 4 banks wrap around simultaneously at step 64
+        banks = build_patch_memory_banks(mems, out_dim=16)
+        for step in range(64):
+            for bank, e in zip(banks, enq_g):
+                bank.update_queue(torch.nn.functional.normalize(torch.randn(e, 16), dim=-1))
+            if step < 63:
+                for bank in banks:
+                    self.assertNotEqual(int(bank.queue_ptr.item()), 0)
+        for bank in banks:
+            self.assertEqual(int(bank.queue_ptr.item()), 0)
+
     def test_patch_memory_criterion_within_and_routed_gradients(self):
         torch.manual_seed(0)
         crit = PatchMemoryCriterion(

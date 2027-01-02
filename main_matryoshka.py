@@ -27,6 +27,7 @@ from masking import MaskingGenerator, sample_batch_patch_masks
 from patch_memory import (
     PatchMemoryCriterion,
     build_patch_memory_banks,
+    resolve_patch_enqueue_sizes,
     resolve_patch_memory_configs,
 )
 import models
@@ -327,14 +328,14 @@ def get_args_parser():
     )
     parser.add_argument(
         "--patch_memory_sizes",
-        default=[1024, 2048, 4096, 8192],
+        default=[4096, 8192, 16384, 32768],
         nargs="+",
         type=int,
-        help="Per-Scale FIFO Patch Memory Bank sizes K_patch (compact, e.g., <=8192).",
+        help="Per-Scale FIFO Patch Memory Bank sizes K_patch (default tapered [4k, 8k, 16k, 32k]).",
     )
     parser.add_argument(
         "--patch_partition_sizes",
-        default=[256, 512, 1024, 2048],
+        default=[1024, 2048, 4096, 8192],
         nargs="+",
         type=int,
         help="Per-Scale stochastic Patch Memory Block sizes N_b_patch.",
@@ -350,7 +351,20 @@ def get_args_parser():
         "--patch_enqueue_per_image",
         default=1,
         type=int,
-        help="Number of patches enqueued per image per step into each Patch Memory Bank.",
+        help="Number of patches curated per image per step from the teacher global view.",
+    )
+    parser.add_argument(
+        "--patch_memory_lifespan",
+        default=64,
+        type=int,
+        help="Equal FIFO lifespan in steps across all Patch Memory Banks when --patch_enqueue_sizes is omitted (0 = enqueue full curated batch; ignored when --patch_cross_memory_mode routed).",
+    )
+    parser.add_argument(
+        "--patch_enqueue_sizes",
+        default=None,
+        nargs="+",
+        type=int,
+        help="Optional explicit per-Scale global patch enqueue counts per step (overrides --patch_memory_lifespan; e.g., 64 128 256 512 for 64-step lifespan on 4k..32k).",
     )
     parser.add_argument(
         "--patch_cross_memory_mode",
@@ -656,16 +670,28 @@ def train_matryoshka(args):
     use_patch_memory = args.patch_memory_weight > 0 and args.ssl_objective == "memory_bank"
     if use_patch_memory:
         patch_enq_global = micro_global_batch_size * args.patch_enqueue_per_image
+        args.patch_enqueue_sizes, args.patch_enqueue_local_sizes = resolve_patch_enqueue_sizes(
+            args.scales,
+            args.patch_memory_sizes,
+            enqueue_global_batch=patch_enq_global,
+            world_size=utils.get_world_size(),
+            patch_enqueue_sizes=args.patch_enqueue_sizes,
+            target_lifespan=args.patch_memory_lifespan,
+            cross_mode=args.patch_cross_memory_mode,
+        )
         args.patch_memory_sizes, args.patch_partition_sizes = resolve_patch_memory_configs(
             args.scales,
             args.patch_memory_sizes,
             args.patch_partition_sizes,
             enqueue_global_batch=patch_enq_global,
+            patch_enqueue_sizes=args.patch_enqueue_sizes,
         )
+        patch_lifespans = [k // e for k, e in zip(args.patch_memory_sizes, args.patch_enqueue_sizes)]
         print(
             f"Patch Memory config: weight={args.patch_memory_weight}, "
             f"patch_memory_sizes={args.patch_memory_sizes}, "
             f"patch_partition_sizes={args.patch_partition_sizes}, "
+            f"enqueue_sizes={args.patch_enqueue_sizes} (lifespans={patch_lifespans} steps), "
             f"enqueue_mode={args.patch_enqueue_mode}, enqueue_per_img={args.patch_enqueue_per_image}, "
             f"cross_mode={args.patch_cross_memory_mode}, routed_topk={args.patch_routed_topk}, "
             f"separate_patch_head={args.separate_patch_head}",
@@ -1249,8 +1275,12 @@ def train_one_epoch(
                             patch_ptrs_before.append(int(pbank.queue_ptr.item()))
                             s_p_logits = pbank(s_masked_patch_embs[s_idx], update=False) / args.student_temp
                             t_p_logits = pbank(t_masked_patch_embs[s_idx], update=False) / teacher_temp
-                            # Enqueue curated teacher patches in exact cross-Scale FIFO lockstep
-                            pbank.update_queue(t_enq_patch_embs[s_idx].detach())
+                            # Enqueue curated teacher patches (per-Scale lifespan-matched when Within-Only)
+                            enq_k = t_enq_patch_embs[s_idx].detach()
+                            enq_local = args.patch_enqueue_local_sizes[s_idx]
+                            if enq_local < enq_k.shape[0]:
+                                enq_k = enq_k[:enq_local]
+                            pbank.update_queue(enq_k)
                             s_patch_logits_list.append(s_p_logits)
                             t_patch_logits_list.append(t_p_logits)
 
