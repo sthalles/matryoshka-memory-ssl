@@ -63,3 +63,7 @@ _Avoid_: Circular mask, rolled mask
 **Per-Scale KoLeo**:
 Kozachenko-Leonenko nearest-neighbor uniformity regularization computed independently on each L2-normalized Scale prefix and averaged across Scales, preserving a uniform KoLeo-to-alignment gradient ratio across nested subspaces and preventing tail-slice repulsion shortcuts.
 _Avoid_: Full-dim KoLeo, naive KoLeo
+
+**Lifespan-Matched Enqueue**:
+Setting each Memory Bank's per-step enqueue count to `K // L` (subsampling a single teacher view when `K // L < global_bs`) so every bank maintains an identical `L`-step FIFO slot horizon and flushes simultaneously across Scales.
+_Avoid_: Variable turnover, subsampled queue
