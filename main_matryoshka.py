@@ -357,7 +357,7 @@ def get_args_parser():
         "--patch_memory_lifespan",
         default=64,
         type=int,
-        help="Equal FIFO lifespan in steps across all Patch Memory Banks when --patch_enqueue_sizes is omitted (0 = enqueue full curated batch; ignored when --patch_cross_memory_mode routed).",
+        help="Equal FIFO lifespan in micro-steps (equals optimizer steps when gradient_accumulation=1) across all Patch Memory Banks when --patch_enqueue_sizes is omitted (0 = enqueue full curated batch; ignored when --patch_cross_memory_mode routed).",
     )
     parser.add_argument(
         "--patch_enqueue_sizes",
@@ -1279,6 +1279,12 @@ def train_one_epoch(
                             enq_k = t_enq_patch_embs[s_idx].detach()
                             enq_local = args.patch_enqueue_local_sizes[s_idx]
                             if enq_local < enq_k.shape[0]:
+                                if args.patch_enqueue_per_image > 1:
+                                    enq_k = (
+                                        enq_k.view(-1, args.patch_enqueue_per_image, enq_k.shape[-1])
+                                        .transpose(0, 1)
+                                        .reshape(-1, enq_k.shape[-1])
+                                    )
                                 enq_k = enq_k[:enq_local]
                             pbank.update_queue(enq_k)
                             s_patch_logits_list.append(s_p_logits)

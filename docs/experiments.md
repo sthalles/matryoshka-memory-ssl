@@ -131,11 +131,11 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ---
 
-## Active Fox Slurm Queue (as of 2027-01-02 06:26, 1 / 3 Cap)
+## Active Fox Slurm Queue (as of 2027-01-02 07:45, 1 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4664995` | `ood_p_within` | `accel` / `1× GPU` (`gpu:1`) | **PENDING → RUNNING** (`25m`; Gate B IN-A / IN-R OOD eval using completed `linear_checkpoint.pth`) | `eval_ood_and_norms.py` → `runs/vits16_100ep_patch_within/eval_suite` |
+| `4665094` | `vits_p_life64` | `accel` / `4× H200 NVL` (`gpu-17`) | **RUNNING** (`1-00:00:00`; Gate B + tapered `[4k..32k]` Patch Memory with equal 64-step lifespan `[64, 128, 256, 512]`, `~0.74 s/it`) | `scripts/sbatch_vits_100ep_patch_lifespan64_h200.sh` → `runs/vits16_100ep_patch_lifespan64` |
 
 ## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
 

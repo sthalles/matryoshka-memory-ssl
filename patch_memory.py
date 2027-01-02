@@ -1,14 +1,16 @@
-"""Compact Multi-Scale Patch Memory Bank and Coarse-to-Fine Patch Routing.
+"""Multi-Scale Patch Memory Bank and optional Coarse-to-Fine Patch Routing.
 
 Designed specifically to leverage non-parametric FIFO Memory Banks for dense
 masked patch modeling without large parametric prototype codebooks:
-1. Compact per-Scale FIFO Patch Memory Banks (e.g., K_patch = [1024..8192]).
-2. Per-image patch curation (`random` or teacher `[CLS]`-`attn_salient`) where
-   all Scales enqueue the EXACT SAME `(image, patch_idx)` in FIFO lockstep.
+1. Tapered per-Scale FIFO Patch Memory Banks (e.g., K_patch = [4k, 8k, 16k, 32k],
+   or compact <=8k in legacy Gate B/C runs).
+2. Per-image patch curation (`random` or teacher `[CLS]`-`attn_salient`).
+   - In Within-Only mode (`cross_mode == "none"`), supports equal-lifespan
+     per-Scale enqueue counts (`enq_s = K_patch_s // target_lifespan`, default 64 steps).
+   - In Patch Routing mode (`cross_mode == "routed"`), enforces identical per-Scale
+     enqueue counts so all Scales stay in exact cross-Scale FIFO lockstep.
 3. Collapse-free Within-Memory stochastic Memory Blocks per Scale.
-4. Coarse-to-Fine Patch Memory Routing: coarse Scale l teacher patches retrieve
-   top-R coarse part neighbors and map those exact FIFO slots into Scale l+1
-   via `map_slots_between_banks`.
+4. Optional Coarse-to-Fine Patch Memory Routing via `map_slots_between_banks`.
 """
 
 import torch
@@ -17,6 +19,16 @@ import torch.nn.functional as F
 
 from cross_memory import map_slots_between_banks
 from memory_bank import MemoryBank
+
+
+def _broadcast_per_scale(values, n_scales, flag_name):
+    """Broadcast a length-1 list to `n_scales`, or validate exact length parity."""
+    seq = [int(x) for x in values]
+    if len(seq) == 1:
+        return seq * n_scales
+    if len(seq) != n_scales:
+        raise ValueError(f"{flag_name} length ({len(seq)}) must be 1 or match --scales ({n_scales}).")
+    return seq
 
 
 def resolve_patch_enqueue_sizes(
@@ -32,27 +44,16 @@ def resolve_patch_enqueue_sizes(
 
     When `patch_enqueue_sizes` is omitted and `cross_mode == "none"` with
     `target_lifespan > 0`, sets `enq_s = K_patch_s // target_lifespan` so every
-    Patch Memory Bank shares the exact same FIFO slot lifespan across Scales.
+    Patch Memory Bank shares the exact same FIFO slot lifespan (in micro-steps)
+    across Scales.
     """
     n_scales = len(scales)
-    mems = list(patch_memory_sizes)
-    if len(mems) == 1:
-        mems = mems * n_scales
-    if len(mems) != n_scales:
-        raise ValueError(
-            f"--patch_memory_sizes length ({len(mems)}) must be 1 or match --scales ({n_scales})."
-        )
+    mems = _broadcast_per_scale(patch_memory_sizes, n_scales, "--patch_memory_sizes")
     if world_size < 1:
         raise ValueError(f"world_size must be >= 1, got {world_size}")
 
     if patch_enqueue_sizes is not None:
-        enqs = [int(x) for x in patch_enqueue_sizes]
-        if len(enqs) == 1:
-            enqs = enqs * n_scales
-        if len(enqs) != n_scales:
-            raise ValueError(
-                f"--patch_enqueue_sizes length ({len(enqs)}) must be 1 or match --scales ({n_scales})."
-            )
+        enqs = _broadcast_per_scale(patch_enqueue_sizes, n_scales, "--patch_enqueue_sizes")
     elif cross_mode == "routed" or not target_lifespan or int(target_lifespan) <= 0:
         enqs = [int(enqueue_global_batch)] * n_scales
     else:
@@ -76,7 +77,8 @@ def resolve_patch_enqueue_sizes(
     for scale, k, enq in zip(scales, mems, enqs):
         if enq <= 0 or enq > enqueue_global_batch:
             raise ValueError(
-                f"Patch enqueue size {enq} for Scale {scale} must be in [1, {enqueue_global_batch}]."
+                f"Patch enqueue size {enq} for Scale {scale} must be in [1, {enqueue_global_batch}] "
+                f"(when using --gradient_accumulation > 1, adjust --patch_memory_lifespan or --patch_enqueue_sizes)."
             )
         if enq % world_size != 0:
             raise ValueError(
@@ -101,30 +103,13 @@ def resolve_patch_memory_configs(
 ):
     """Validate and broadcast per-Scale Patch Memory Bank and Block sizes."""
     n_scales = len(scales)
-    mems = list(patch_memory_sizes)
-    parts = list(patch_partition_sizes)
-    if len(mems) == 1:
-        mems = mems * n_scales
-    if len(parts) == 1:
-        parts = parts * n_scales
-    if len(mems) != n_scales:
-        raise ValueError(
-            f"--patch_memory_sizes length ({len(mems)}) must be 1 or match --scales ({n_scales})."
-        )
-    if len(parts) != n_scales:
-        raise ValueError(
-            f"--patch_partition_sizes length ({len(parts)}) must be 1 or match --scales ({n_scales})."
-        )
-    if patch_enqueue_sizes is None:
-        enqs = [int(enqueue_global_batch)] * n_scales
-    else:
-        enqs = [int(x) for x in patch_enqueue_sizes]
-        if len(enqs) == 1:
-            enqs = enqs * n_scales
-        if len(enqs) != n_scales:
-            raise ValueError(
-                f"--patch_enqueue_sizes length ({len(enqs)}) must be 1 or match --scales ({n_scales})."
-            )
+    mems = _broadcast_per_scale(patch_memory_sizes, n_scales, "--patch_memory_sizes")
+    parts = _broadcast_per_scale(patch_partition_sizes, n_scales, "--patch_partition_sizes")
+    enqs = (
+        [int(enqueue_global_batch)] * n_scales
+        if patch_enqueue_sizes is None
+        else _broadcast_per_scale(patch_enqueue_sizes, n_scales, "--patch_enqueue_sizes")
+    )
     for scale, k, nb, enq in zip(scales, mems, parts, enqs):
         if k <= 0 or enq <= 0 or k % enq != 0:
             raise ValueError(

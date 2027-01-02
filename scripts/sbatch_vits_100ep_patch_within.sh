@@ -37,6 +37,7 @@ mkdir -p "${OUT_DIR}"
   --patch_partition_sizes 512 512 1024 2048 \
   --patch_enqueue_mode random \
   --patch_enqueue_per_image 1 \
+  --patch_memory_lifespan 0 \
   --patch_cross_memory_mode none \
   --patch_mask_prob 0.5 \
   --patch_mask_ratio 0.1 0.5 \
