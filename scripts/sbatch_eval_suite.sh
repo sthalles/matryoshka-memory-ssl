@@ -19,6 +19,7 @@
 #
 # Usage:
 #   sbatch scripts/sbatch_eval_suite.sh <checkpoint.pth> <output_dir> [linear_checkpoint.pth]
+#   ONLY_OOD=1 sbatch --time=00:25:00 scripts/sbatch_eval_suite.sh <ckpt> <out> <linear_ckpt>
 
 set -euo pipefail
 
@@ -52,6 +53,7 @@ IN_R_PATH="/fp/projects01/ec35/data/imagenet-r"
 cd "${REPO_DIR}"
 mkdir -p "${OUT_DIR}"
 
+if [[ "${ONLY_OOD:-0}" != "1" ]]; then
 echo "=== [1/4] Multi-Scale Extreme-Low-Dim k-NN (${ARCH}) ==="
 torchrun --nproc_per_node=1 --master_port=$((29500 + (SLURM_JOB_ID % 1000))) eval_knn.py \
   --arch "${ARCH}" \
@@ -80,6 +82,7 @@ python eval_retrieval.py \
   --imsize 512 \
   --num_workers 4 \
   --output_dir "${OUT_DIR}"
+fi
 
 echo "=== [3/4] Layer-Wise Token Norms, Val Geometry, and OOD Robustness ==="
 OOD_ARGS=(
@@ -101,6 +104,7 @@ if [[ -n "${LINEAR_CKPT}" ]]; then
 fi
 python eval_ood_and_norms.py "${OOD_ARGS[@]}"
 
+if [[ "${ONLY_OOD:-0}" != "1" ]]; then
 echo "=== [4/4] Multi-Scale Dense VOS (DAVIS 2017) ==="
 python eval_davis.py \
   --pretrained_weights "${CKPT_PATH}" \
@@ -110,5 +114,6 @@ python eval_davis.py \
   --scales "${NORM_SCALES[@]}" \
   --data_path "/fp/projects01/ec35/data/davis2017/DAVIS" \
   --output_dir "${OUT_DIR}"
+fi
 
 echo "=== Eval suite completed cleanly: ${OUT_DIR} ==="

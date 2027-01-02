@@ -121,6 +121,11 @@ def check_script_cli_flags() -> list[str]:
 
 def check_cluster_invariants() -> list[str]:
     errors = []
+    main_py = REPO_ROOT / "main_matryoshka.py"
+    has_patch_lifespan_flag = (
+        main_py.is_file() and "--patch_memory_lifespan" in extract_declared_flags(main_py)
+    )
+
     # 1. Every sbatch_vit*.sh training launcher must request 4 GPUs
     for sh_path in sorted((REPO_ROOT / "scripts").glob("sbatch_vit*.sh")):
         text = sh_path.read_text(encoding="utf-8")
@@ -128,6 +133,18 @@ def check_cluster_invariants() -> list[str]:
         if not m or int(m.group(1)) != 4:
             errors.append(
                 f"{sh_path.relative_to(REPO_ROOT)}: large training script must allocate 4 GPUs (--gres=gpu:<type>:4)"
+            )
+        # Pin patch turnover explicitly whenever Within-Only Patch Memory sizes are specified
+        if (
+            has_patch_lifespan_flag
+            and "--patch_memory_sizes" in text
+            and "--patch_cross_memory_mode none" in text
+            and "--patch_enqueue_sizes" not in text
+            and "--patch_memory_lifespan" not in text
+        ):
+            errors.append(
+                f"{sh_path.relative_to(REPO_ROOT)}: Within-Only patch script must explicitly set "
+                f"`--patch_enqueue_sizes` or `--patch_memory_lifespan` to prevent silent default drift"
             )
 
     # 2. Base train_vit*_100ep*.sh scripts that invoke main_matryoshka.py directly must have global_bs == 1024
