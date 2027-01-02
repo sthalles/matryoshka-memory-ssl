@@ -69,6 +69,9 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 - `runs/vits16_100ep_multicrop_routed/linear_eval` (5-head Matryoshka probe, `global_bs=256`, 100 ep; **COMPLETED** via `4632917` + resume `4652228`):
   - Final best Top-1 across 100 epochs:
     - `scale_64`: **`69.17%`** | `scale_128`: **`72.12%`** | `scale_256`: **`73.72%`** | `scale_384`: **`74.54%`** | `dino_4blk` (1536-d): **`75.19%`**
+- **`runs/vits16_100ep_patch_within/linear_eval`** (`Gate B: Patch-Within`; 5-head Matryoshka probe, `global_bs=256`, 100 ep; **COMPLETED** via `4659457` + resume `4663958`):
+  - Final best Top-1 across 100 epochs:
+    - `scale_64`: **`70.42%`** (`+1.25`) | `scale_128`: **`73.21%`** (`+1.09`) | `scale_256`: **`74.76%`** (`+1.04`) | `scale_384`: **`75.35%`** (`+0.81`) | `dino_4blk` (1536-d): **`76.04%`** (`+0.85`)
 
 ### 4. Fast Downstream Eval Suite (`eval_suite`)
 
@@ -125,12 +128,11 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 ---
 
-## Active Fox Slurm Queue (as of 2026-12-31 14:00, 2 / 3 Cap)
+## Active Fox Slurm Queue (as of 2027-01-02 06:26, 1 / 3 Cap)
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `4659457` | `lin_p_within` | `accel` / `2× RTX 3090` (`gpu-11`) | **RUNNING** (`1-00:00:00`; Ep 9/100, Ep-8 `scale_384=74.36%`, ~22.7 min/ep) | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_patch_within/linear_eval` |
-| `4663958` | `lin_p_within_r` | `accel` / `2× GPU` (`gpu:2`) | **PENDING (`Dependency: afterany:4659457`)** — auto-resumes from `linear_checkpoint.pth` to finish Ep ~62→100 | `scripts/sbatch_eval_linear.sh` → `runs/vits16_100ep_patch_within/linear_eval` |
+| `4664995` | `ood_p_within` | `accel` / `1× GPU` (`gpu:1`) | **PENDING → RUNNING** (`25m`; Gate B IN-A / IN-R OOD eval using completed `linear_checkpoint.pth`) | `eval_ood_and_norms.py` → `runs/vits16_100ep_patch_within/eval_suite` |
 
 ## Active Olivia Slurm Queue (`thalva@olivia.sigma2.no`, Account `nn8104k`)
 
@@ -141,37 +143,34 @@ Single source of truth for completed ImageNet-1K benchmarks, Phase 1 ablation ga
 
 | Job ID | Name | Partition / GPUs | State | Script / Output |
 |---|---|---|---|---|
-| `3512008` | `mrl_vitb_ps_smk` | `accel` / `2× GH200 95GB` | **QUEUED / RUNNING** (`15m`; `unittest tests/test_dinov3_mrl.py` + 4-iter `bf16` FSDP2 Per-Scale KoLeo smoke) | `/cluster/work/.../sbatch_ps_koleo_smoke.sh` |
-| `3512009` | `mrl_d3_vitb_ps` | `accel` / `2× GH200 95GB` | **PENDING (`afterok:3512008`)** (`4-00:00:00`, `300G` RAM; `ViT-B/16` `MaSSL++`-matched + **Per-Scale KoLeo** [ADR-0007](adr/0007-per-scale-matryoshka-koleo.md)) | `scripts/sbatch_olivia_vitb_100ep_dinov3.sh` → `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/vitb16_100ep_dinov3_ps_koleo` (persists to `runs/vitb16_100ep_dinov3_ps_koleo`) |
+| `3513852` | `mrl_d3_vitb_ps` | `accel` / `2× GH200 95GB` | **PAUSED / POSTPONED** (hit transient Lustre `OSError: Errno 22` at `18h 25m`; clean FSDP2 checkpoint saved at `ckpt/31249` Ep 25.0 with `CLS [242–249]`, `Patch [138–226]`, `koleo_s96..s768=[-0.089..-0.135]`; add `ImageNetQuix` retry guard before resuming) | `scripts/sbatch_olivia_vitb_100ep_dinov3.sh` → `/cluster/work/projects/nn8104k/silvatha/methods/matryoshka_dinov3/vitb16_100ep_dinov3_ps_koleo` |
 
 ---
 
 ## Phase 1 Ablation Queue (ADR-0006 Gates — ALL DONE)
 
 1. **Gate A (Teacher Diffusion)**: **DONE → DROP Teacher Diffusion.**
-2. **Gate B (Compact Patch Memory Within-Only)**: **DONE → FULL PASS & LOCKED PHASE 1 WINNER** (`4643248` + `4656057` `suite_p_within`: **`73.14 / 73.06%`** IN-1K k-NN `+1.30`, **`60.94%`** DAVIS 2017 VOS `+1.21`, **`58.24 / 32.17%`** $\mathcal{R}$Paris6k `+1.95/+2.24`, **`0.00%`** token-norm outliers across all 12 layers; linear probe `4659457` RUNNING + auto-resume `4663958` queued).
+2. **Gate B (Compact Patch Memory Within-Only)**: **DONE → FULL PASS & LOCKED PHASE 1 WINNER** (`4643248` + `4656057` + `4659457`/`4663958`: **`73.14 / 73.06%`** IN-1K k-NN `+1.30`, **`76.04%`** `dino_4blk` / **`75.35%`** `scale_384` / **`70.42%`** `scale_64` linear probe, **`60.94%`** DAVIS 2017 VOS `+1.21`, **`58.24 / 32.17%`** $\mathcal{R}$Paris6k `+1.95/+2.24`, **`0.00%`** token-norm outliers across all 12 layers; OOD IN-A/IN-R `4664995` queued).
 3. **Gate C (Coarse-to-Fine Patch Routing)**: **DONE → DROP Patch Routing** (`4654977` + `4661231` `suite_p_routed`: ties k-NN `73.19 / 72.99%`, but degrades DAVIS `60.19%` (`-0.75`), $\mathcal{R}$Oxford `27.43 / 7.02%`, $\mathcal{R}$Paris `57.45 / 31.59%`, and Val RankMe `129.5`).
 4. **Gate D (Equal-Compute Franca Baseline)**: **DONE → DECISIVE SWEEP** (`4656911` + `4661044` `suite_franca`: Gate B beats Franca on k-NN `+5.68%`, $\mathcal{R}$Oxford `+6.66`, $\mathcal{R}$Paris `+6.80`, Val RankMe `+21.2`, and DAVIS `+1.21%`).
 5. **DINOv3 Backbone Controls (`feat/dinov3-backbone`, Olivia)**:
    - `ViT-S/16` (`3450304` + `3475457`): **DONE** (`69.95 / 69.67%`, diagnosed `2×` lower LR than `MaSSL++`).
    - `ViT-B/16` Full-Dim KoLeo (`3488067`, Ep-50 k-NN `3511507`): **STOPPED AT EP 50 → NEGATIVE ABLATION ([ADR-0007](adr/0007-per-scale-matryoshka-koleo.md))** (`384: 72.45% → 512: 70.76% → 768: 69.83%` due to tail-slice repulsion shortcut; preserved in `runs/vitb16_ep50_ablation_fulldim_koleo/`).
-   - `ViT-B/16` **Per-Scale KoLeo** (`3512008` smoke → `3512009` `vitb16_100ep_dinov3_ps_koleo`): **LAUNCHED** — compare monotonic `16..768` k-NN directly against CAM `MaSSL++` (`78.08 / 78.09%`) and Parametric DINOv3 (`76.9%`).
-6. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh`): `multicrop`, `multicrop_routed` (incl. OOD), `multicrop_active`, `vits_p_within`, `vits_p_routed`, and `vits_franca` all **DONE**; next: user's pretrained MaSSL checkpoint.
-7. **Phase 2 (After Olivia ViT-B check)**: `ViT-S/16` (800 ep), `ViT-B/16` (400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
+   - `ViT-B/16` **Per-Scale KoLeo** (`3513852`, `vitb16_100ep_dinov3_ps_koleo`): **PAUSED AT EP 25.0 (`ckpt/31249`)** after transient Lustre `OSError`; resume postponed per user.
+6. **Fast 4-Part Eval Suite** (`scripts/sbatch_eval_suite.sh`): `multicrop`, `multicrop_routed` (incl. OOD), `multicrop_active`, `vits_p_within` (+ OOD `4664995`), `vits_p_routed`, and `vits_franca` all **DONE**; next: user's pretrained MaSSL checkpoint.
+7. **Phase 2 (Ready to launch on Fox)**: `ViT-S/16` (300/800 ep), `ViT-B/16` (100/400 ep), `ViT-L/16` (`global_bs=1024`, 4+ GPUs).
 
 ### Planned Follow-Up Ablations (Patch Memory Turnover & Capacity)
 
 Motivated by the Ep-100 `vits_p_within` Patch Memory Bank effective rank (`35.7 / 31.8 / 51.4 / 72.7`) and short 2-step turnover at Scale 64 (`K_patch=2048` with `1,024` patches inserted/step):
 
 1. **Smaller Patch Insert Batch Size (`B_patch_enq = 512` or `256` instead of `1024`)**: subsample a fixed global quota of `512` or `256` curated patches per step in exact cross-Scale FIFO lockstep. Keeps Patch Memory Banks compact (`[1k, 2k, 4k, 8k]` without repeating `2k`) while increasing history span to **4–32 steps** at zero extra compute (synergizes naturally with `attn_salient` foreground curation).
-2. **Larger Tapered Patch Memory Pyramid (`K_patch_max = 32k`, `[4k, 8k, 16k, 32k]`, blocks `[1k, 2k, 4k, 8k]`)**: **now live in Olivia `3512009` (`mrl_d3_vitb_ps`)!**
+2. **Larger Tapered Patch Memory Pyramid (`K_patch_max = 32k`, `[4k, 8k, 16k, 32k]`, blocks `[1k, 2k, 4k, 8k]`)**: validated to Ep 25 in Olivia `3513852` (`Patch Bank RankMe 138–226 / 256`).
 
 ---
 
-## Immediate Next Actions (When Current Queue Finishes)
+## Immediate Next Actions
 
-1. **After `lin_p_within` (`4659457` + auto-resume `4663958`) finishes**:
-   - Record Ep-100 multi-Scale linear probe Top-1 (`64..384 + dino_4blk`) and run OOD (IN-A / IN-R) on `vits_p_within` using its `linear_checkpoint.pth`.
-2. **Evaluate user's pretrained single-scale MaSSL checkpoint** with `scripts/sbatch_eval_suite.sh` for naive-truncation baseline numbers.
-3. **Monitor Olivia `3512009` (`mrl_d3_vitb_ps`, Per-Scale KoLeo) to Ep 100**:
-   - Verify `koleo_s96..s768` health and monotonic `384 → 512 → 768` k-NN at Ep 50 & Ep 100, then compare `768`-d k-NN directly against `MaSSL++` (`78.08 / 78.09%`) and Parametric DINOv3 (`76.9%`) to lock the backbone for Phase 2 publication runs.
+1. **Record Gate B OOD (IN-A / IN-R) results** once `4664995` (`ood_p_within`, ~5 min) finishes.
+2. **Complete 100-ep `ViT-S/16` Table 1**: run `eval_suite` on user's pretrained single-scale MaSSL checkpoint (naive truncation) + linear probes on Gate D Franca and `Within-Only`.
+3. **Decide Phase 2 Fox launch** (5× `h200_nvl` currently free on `gpu-17`): `ViT-S/16` 300/800-ep Gate B, `ViT-B/16` 100/400-ep Gate B, and/or quick Patch Memory `attn_salient` + `B_patch_enq=256/512` ablation.
