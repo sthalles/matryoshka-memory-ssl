@@ -45,7 +45,7 @@ Cross-view cross-entropy aligning student and teacher distributions across diffe
 _Avoid_: Inter-scale loss, distillation loss
 
 **Patch Memory Bank**:
-A compact per-Scale FIFO queue (`K_patch <= 8192`) storing curated patch-level Embeddings from teacher global views, aligned across Scales by enqueueing identical `(image, patch_idx)` pairs in lockstep.
+A per-Scale FIFO queue (default tapered `[4k, 8k, 16k, 32k]`, zero prototype parameters) storing curated patch-level Embeddings from teacher global views; uses equal-lifespan per-Scale enqueue (`[64, 128, 256, 512]`, 64 steps) in Within-Only mode, or identical `(image, patch_idx)` lockstep enqueue when Patch Routing is enabled.
 _Avoid_: Patch codebook, patch buffer
 
 **Attention-Salient Enqueue**:

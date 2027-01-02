@@ -25,11 +25,20 @@ To compete head-to-head with Franca on both global and dense benchmarks — with
 4. **Strict Phase 1 Keep/Drop Gates (100-ep `ViT-S/16`, `global_bs = 1024`)**:
    - Every proposed component must demonstrate a clear positive delta on our fast multi-Scale global + dense eval suite (k-NN `8..384`, $\mathcal{R}$Oxford/$\mathcal{R}$Paris + 2-stage retrieval, DAVIS 2017 VOS, token norms, RankMe) — otherwise it is dropped before Phase 2 scaling:
      - **Gate A (Teacher Diffusion) — DECIDED (2026-12-21): DROP Teacher Diffusion**: `matryoshka_diff` (`71.50 / 71.40%` at Scale 384) underperformed Within-Only (`71.84 / 71.59%`) across every Scale (`-0.33` to `-0.64 pts`), proving Coarse-to-Fine Memory Routing drives the entire accuracy gain. Teacher Diffusion is disabled (`α = 0`) in Gates B/C and excluded from the final method.
-     - **Gate B (Compact Patch Memory)**: `Patch Within-Only` (`sbatch_vits_100ep_patch_within.sh`) must clearly improve dense (DAVIS VOS / token norms) while maintaining or improving global k-NN/retrieval.
-     - **Gate C (Patch Routing & Curation)**: `Patch Routed` (`sbatch_vits_100ep_patch_routed.sh`) and `attn_salient` must each beat their respective baselines (`Patch Within-Only` and `random`).
-     - **Gate D (Equal-Compute Franca Baseline)**: Benchmark against our adapted `franca_mrl` (`MRLDINOHead + MRLDINOLoss`) at 100-ep `ViT-S/16` before freezing the architecture for Phase 2 (`ViT-S` 800 ep, `ViT-B` 400 ep, `ViT-L`).
+     - **Gate B (Compact Patch Memory) — DECIDED (2026-12-30): FULL PASS**: `Patch Within-Only` (`vits_p_within`) jumped to `73.14 / 73.06%` IN-1K k-NN (`+1.30`), `76.04%` linear probe (`dino_4blk`), `60.94%` DAVIS 2017 VOS (`+1.21`), `58.24 / 32.17%` $\mathcal{R}$Paris6k, `11.51%` IN-A (`+1.92`), `36.63%` IN-R (`+1.79`), and `0.00%` token-norm outliers across all 12 layers.
+     - **Gate C (Patch Routing) — DECIDED (2026-12-31): DROP Patch Routing**: `vits_p_routed` tied on k-NN (`73.19 / 72.99%`) but degraded DAVIS 2017 VOS (`60.19%`, `-0.75..-1.33`), $\mathcal{R}$Oxford5k (`27.43 / 7.02%`), $\mathcal{R}$Paris6k (`57.45 / 31.59%`), and Val `[CLS]` RankMe (`129.5`).
+     - **Gate D (Equal-Compute Franca Baseline) — DECIDED (2026-12-31): DECISIVE SWEEP**: Gate B beat equal-compute Franca `MRLDINO` across every metric (`+5.68%` k-NN, `+6.66` $\mathcal{R}$Oxford, `+6.80` $\mathcal{R}$Paris, `+1.21%` DAVIS, `+21.2` RankMe).
+
+### Amendment (2027-01-02): Equal-Lifespan Tapered Within-Only Patch Memory
+
+Because Gate C dropped Patch Routing (`patch_cross_memory_mode = none`), Patch Memory Banks no longer map slots across Scales via `map_slots_between_banks` and therefore do not require identical per-step enqueue counts across Scales. Furthermore, Gate B's `[2048, 2048, 4096, 8192]` banks at `1024` patches/step turned over every 2 steps at Scales 64 & 128 (`Patch Bank RankMe = 35.7 / 31.8 / 51.4 / 72.7`).
+
+We therefore amend Decision §1 defaults for Within-Only Patch Memory:
+- **Tapered Patch Memory Pyramid**: default `--patch_memory_sizes [4096, 8192, 16384, 32768]` and `--patch_partition_sizes [1024, 2048, 4096, 8192]` (zero trainable prototype parameters).
+- **Equal-Lifespan Per-Scale Enqueue (`--patch_memory_lifespan 64`, default)**: each Within-Only Patch Memory Bank enqueues `enq_s = K_patch_s // 64` patches/step (`[64, 128, 256, 512]` global, `[16, 32, 64, 128]` per rank on 4 GPUs), giving every Scale an identical **64-step FIFO horizon** (matching the 64-step horizon of the `65K` `[CLS]` Memory Bank) and simultaneous warmup.
+- **Lockstep Guard Preserved**: whenever `--patch_cross_memory_mode routed` is selected, `resolve_patch_enqueue_sizes` strictly enforces identical per-Scale enqueue counts for cross-Scale FIFO lockstep. Legacy Gate B scripts pass `--patch_memory_lifespan 0` to reproduce `[1024]*4`.
 
 ## Consequences
 
-- Amends ADR-0001's MIM exclusion with a zero-prototype-parameter, memory-native patch mechanism that stays within compact memory budgets (`K_patch <= 8192`).
+- Amends ADR-0001's MIM exclusion with a zero-prototype-parameter, memory-native patch mechanism (`Within-Only` tapered `[4k..32k]` with equal 64-step lifespan).
 - Prevents premature multi-week training runs on unvalidated recipes by requiring every component to clear an isolated 100-ep `ViT-S/16` ablation gate first.
